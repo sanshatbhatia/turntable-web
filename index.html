@@ -145,6 +145,10 @@ button{font:inherit;color:inherit;background:none;border:0;cursor:pointer}
 @media (prefers-reduced-motion:reduce){
   .pool{animation:none}
 }
+/* Beat lighting: the page sets scale, translate and opacity on each pool from
+   the sound. Those stack on top of the travelling waves rather than replacing
+   them. The slow breathing stops, since the music is doing that job now. */
+.playing-light.beat .ambient.on{animation:none}
 .stage,.bar,.progress,.queue{position:relative;z-index:1}
 .stage{
   flex:1;min-height:0;position:relative;
@@ -183,6 +187,10 @@ button{font:inherit;color:inherit;background:none;border:0;cursor:pointer}
   padding-left:0;
   padding-right:calc(50% + clamp(104px,10vw,116px) - 60px + 20px);
 }
+/* With the turntable put away the words take the whole middle of the screen. */
+.deckbox{transition:opacity .6s ease,visibility 0s}
+#app.nodeck .deckbox{opacity:0;visibility:hidden;transition:opacity .4s ease,visibility 0s .4s}
+#app.nodeck .scene{width:auto;left:clamp(104px,10vw,116px)}
 #scene{
   flex:1;min-height:0;width:100%;display:block;cursor:pointer;
   -webkit-mask-image:linear-gradient(to bottom,transparent 0,#000 11%,#000 89%,transparent 100%);
@@ -603,10 +611,22 @@ button{font:inherit;color:inherit;background:none;border:0;cursor:pointer}
 .starsBtn.off svg{fill:none;stroke:var(--ink);stroke-width:1.8}
 .lyricsBtn{
   position:fixed;top:max(8px,env(safe-area-inset-top,0px));
-  right:calc(max(8px,env(safe-area-inset-right,0px)) + 62px);
+  right:calc(max(8px,env(safe-area-inset-right,0px)) + 122px);
   height:30px;padding:0 8px;display:flex;align-items:center;gap:9px;
   opacity:.55;transition:opacity .2s ease;z-index:15;
 }
+.lyricsBtn.solo{right:calc(max(8px,env(safe-area-inset-right,0px)) + 92px)}
+.deckBtn.solo{right:calc(max(8px,env(safe-area-inset-right,0px)) + 62px)}
+.beatBtn,.deckBtn{
+  position:fixed;top:max(8px,env(safe-area-inset-top,0px));
+  right:calc(max(8px,env(safe-area-inset-right,0px)) + 62px);
+  width:30px;height:30px;display:grid;place-items:center;border-radius:50%;
+  opacity:.7;transition:opacity .2s ease;z-index:15;
+}
+.deckBtn{right:calc(max(8px,env(safe-area-inset-right,0px)) + 92px);opacity:.55}
+.beatBtn.off,.deckBtn.off{opacity:.22}
+.beatBtn:hover,.deckBtn:hover{opacity:.9}
+.beatBtn svg,.deckBtn svg{width:15px;height:15px;fill:var(--ink)}
 .lyricsBtn.off{opacity:.22}
 .lyricsBtn:hover{opacity:.9}
 .lyricsBtn svg{width:15px;height:15px;fill:var(--ink)}
@@ -714,11 +734,17 @@ button{font:inherit;color:inherit;background:none;border:0;cursor:pointer}
     </button>
   </div>
 
-  <button class="lyricsBtn" id="lyricsBtn" aria-label="Toggle lyrics">
+  <button class="lyricsBtn" id="lyricsBtn" aria-label="Toggle lyrics" title="Lyrics on or off">
     <span id="lyNote"></span>
     <svg viewBox="0 0 24 24"><path d="M3 5h18v2.4H3zM3 10.8h12v2.4H3zM3 16.6h15V19H3z"/></svg>
   </button>
-  <button class="starsBtn" id="starsBtn" aria-label="Toggle stars">
+  <button class="deckBtn" id="deckBtn" aria-label="Show or hide the turntable" title="Show or hide the turntable">
+    <svg viewBox="0 0 24 24"><path fill-rule="evenodd" d="M12 2.5a9.5 9.5 0 100 19 9.5 9.5 0 000-19zm0 5.7a3.8 3.8 0 110 7.6 3.8 3.8 0 010-7.6zm0 2.4a1.4 1.4 0 100 2.8 1.4 1.4 0 000-2.8z"/></svg>
+  </button>
+  <button class="beatBtn off" id="beatBtn" aria-label="Toggle beat lighting" title="Light that follows the beat" hidden>
+    <svg viewBox="0 0 24 24"><path d="M3 10h2.4v4H3zM7 6.5h2.4v11H7zM10.8 3h2.4v18h-2.4zM14.6 7.5H17v9h-2.4zM18.6 10H21v4h-2.4z"/></svg>
+  </button>
+  <button class="starsBtn" id="starsBtn" aria-label="Toggle stars" title="Stars on or off">
     <svg viewBox="0 0 24 24"><path d="M12 2.6l2.9 6 6.6.9-4.8 4.6 1.2 6.5L12 17.5 6.1 20.6l1.2-6.5L2.5 9.5l6.6-.9z"/></svg>
   </button>
 
@@ -776,6 +802,7 @@ button{font:inherit;color:inherit;background:none;border:0;cursor:pointer}
 <div class="toast" id="toast"></div>
 
 <script src="lyrics.js"></script>
+<script src="beat.js"></script>
 <script>
 'use strict';
 
@@ -971,6 +998,7 @@ function tick(){
   el.clock.textContent = mmss(progress) + ' / ' + mmss(duration);
   if (lyOn)                    // with no lines this clears the last song away
     paintScene(lyStyle, lyrics, progress - lyShift, inkColour, glowColour);
+  if (Beat.on) moveLight();
   requestAnimationFrame(tick);
 }
 
@@ -1179,6 +1207,60 @@ $('lyricsBtn').onclick = () => {
   showLyrics();
 };
 showLyrics();
+
+/* ---------------- the turntable itself ---------------- */
+let deckOn = store.get('deck') !== '0';
+function showDeck(){
+  $('app').classList.toggle('nodeck', !deckOn);
+  $('deckBtn').classList.toggle('off', !deckOn);
+}
+$('deckBtn').onclick = () => { deckOn = !deckOn; store.set('deck', deckOn ? '1' : '0'); showDeck(); };
+showDeck();
+
+/* ---------------- beat lighting ----------------
+   Bass lifts the first pool, voices the second, cymbals the third, and a kick
+   lifts them all. When the sound stops, or Spotify is playing on some other
+   device, the pools go back to breathing by themselves. */
+const pools = [...document.querySelectorAll('.pool')];
+const calm = matchMedia('(prefers-reduced-motion:reduce)');
+
+let beatDeaf = 0;        // when to say that nothing is being heard; 0 once it has been settled
+
+function moveLight(){
+  const s = playing ? Beat.read() : null;
+  if (!playing && beatDeaf) beatDeaf = Date.now() + 5000;
+  else if (beatDeaf && Date.now() > beatDeaf){
+    beatDeaf = 0;
+    if (!s) toast('No sound heard yet. Is Spotify playing on this computer, not on your phone?');
+  }
+  $('app').classList.toggle('beat', !!s);
+  if (!s) return restLight();
+  const swing = calm.matches ? 0.35 : 1;
+  const push = [s.bass * 0.6 + s.kick * 0.6, s.voice * 0.75 + s.kick * 0.35, s.high * 0.75 + s.kick * 0.35];
+  pools.forEach((p, i) => {
+    const v = Math.min(1, push[i % 3]) * swing;
+    p.style.opacity = (0.34 + 0.66 * v).toFixed(3);
+    p.style.scale = `${(0.94 + 0.16 * v).toFixed(3)} ${(0.80 + 0.46 * v).toFixed(3)}`;
+    p.style.translate = `0 ${(5 - 15 * v).toFixed(2)}%`;
+  });
+}
+function restLight(){
+  if (!pools[0].style.opacity) return;
+  for (const p of pools) p.style.opacity = p.style.scale = p.style.translate = '';
+}
+function showBeat(){
+  $('beatBtn').classList.toggle('off', !Beat.on);
+  if (!Beat.on){ $('app').classList.remove('beat'); restLight(); }
+}
+$('beatBtn').hidden = !Beat.supported;
+for (const b of ['lyricsBtn', 'deckBtn']) $(b).classList.toggle('solo', !Beat.supported);
+$('beatBtn').onclick = async () => {
+  if (Beat.on){ Beat.stop(); showBeat(); return; }
+  const got = await Beat.start(showBeat);
+  if (got === 'silent') toast('No sound was shared. Choose Entire screen and switch on the system audio option.');
+  if (got === 'on'){ beatDeaf = Date.now() + 5000; toast('The light now follows the music on this computer.'); }
+  showBeat();
+};
 
 /* ---------------- install ----------------
    Chrome and Edge can put the page in a window of its own with an icon. */

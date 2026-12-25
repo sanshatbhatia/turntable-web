@@ -17,6 +17,18 @@ title, artist, album and length. They are drawn as a constellation, as branches
 or as a wall of type; click the words to switch, and use − and + to nudge the
 timing. The lines icon at the top right turns them off, and then nothing is sent.
 
+## Beat lighting
+
+On a computer, the bars icon at the top right makes the light follow the music.
+The browser asks to share your screen: choose **Entire screen** and switch on
+the system audio option. The picture is dropped at once and only loudness is
+measured; nothing is recorded or sent. The browser asks again each time.
+
+## Hiding the turntable
+
+The disc icon at the top right puts the turntable away and gives the lyrics the
+whole screen. The page remembers the choice.
+
 ## On a computer
 
 In Chrome or Edge, open Settings on the page and choose **Install as an app** to

@@ -181,6 +181,9 @@ const Lyrics = (() => {
   const ease = x => 1 - Math.pow(1 - clamp(x), 3);
   const FACE = "Archivo,'Helvetica Neue',Arial,'Nirmala UI','Segoe UI',sans-serif";
 
+  /** Beside the deck the type stops at a set size; with the screen to itself it may grow. */
+  const roomy = (w, h, size) => Math.max(size, Math.min(w / 26, h / 12));
+
   /** The same number for the same line every time, so nothing jumps on a redraw. */
   function random(seed){
     let a = (seed * 2654435761 + 1013904223) >>> 0;
@@ -228,7 +231,7 @@ const Lyrics = (() => {
   function layConstellation(c, lines, w, h){
     return lines.map((line, index) => {
       const rnd = random(index + 1);
-      let fs = clamp(Math.min(w / 17, h / 15), 13, 30), rows, widths;
+      let fs = clamp(Math.min(w / 17, h / 15), 13, roomy(w, h, 30)), rows, widths;
       for (;;){
         c.font = `600 ${fs}px ${FACE}`;
         widths = line.words.map(x => c.measureText(x.text).width);
@@ -320,7 +323,7 @@ const Lyrics = (() => {
   /* --- branches: one line grows through the song, words sprout from it --- */
 
   function layBranches(c, lines, w, h){
-    const fs = clamp(Math.min(w / 18, h / 16), 13, 28);
+    const fs = clamp(Math.min(w / 18, h / 16), 13, roomy(w, h, 28));
     c.font = `600 ${fs}px ${FACE}`;
     const nodes = [];
     lines.forEach((line, i) => {
@@ -392,7 +395,7 @@ const Lyrics = (() => {
   /* --- wall: the whole song set as one block of capitals, rising --- */
 
   function layWall(c, lines, w, h){
-    const fs = clamp(Math.min(w / 19, h / 13), 13, 32), lead = fs * 1.32;
+    const fs = clamp(Math.min(w / 19, h / 13), 13, roomy(w, h, 32)), lead = fs * 1.32;
     c.font = `700 ${fs}px ${FACE}`;
     const space = c.measureText(' ').width * 1.15;
     const rows = [];
