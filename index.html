@@ -623,6 +623,17 @@ button{font:inherit;color:inherit;background:none;border:0;cursor:pointer}
   width:30px;height:30px;display:grid;place-items:center;border-radius:50%;
   opacity:.7;transition:opacity .2s ease;z-index:15;
 }
+.beatBtn path{transform-box:fill-box;transform-origin:center}
+.beatMenu{
+  position:fixed;top:calc(max(8px,env(safe-area-inset-top,0px)) + 36px);
+  right:max(16px,env(safe-area-inset-right,0px));z-index:16;
+  width:270px;padding:16px 18px;background:var(--paper);
+  border-top:1px solid var(--ink-soft);text-align:left;
+}
+.beatMenu p{margin:0 0 6px;font-family:var(--font-narrow);font-size:10px;letter-spacing:.3em;text-transform:uppercase;color:var(--ink-soft)}
+.beatMenu button{display:block;width:100%;text-align:left;padding:9px 0;color:var(--ink);font-size:14px;font-weight:600}
+.beatMenu button:hover{opacity:.7}
+.beatMenu small{display:block;margin-top:2px;font-size:12px;font-weight:400;line-height:1.4;color:var(--ink-soft)}
 .deckBtn{right:calc(max(8px,env(safe-area-inset-right,0px)) + 92px);opacity:.55}
 .beatBtn.off,.deckBtn.off{opacity:.22}
 .beatBtn:hover,.deckBtn:hover{opacity:.9}
@@ -742,8 +753,13 @@ button{font:inherit;color:inherit;background:none;border:0;cursor:pointer}
     <svg viewBox="0 0 24 24"><path fill-rule="evenodd" d="M12 2.5a9.5 9.5 0 100 19 9.5 9.5 0 000-19zm0 5.7a3.8 3.8 0 110 7.6 3.8 3.8 0 010-7.6zm0 2.4a1.4 1.4 0 100 2.8 1.4 1.4 0 000-2.8z"/></svg>
   </button>
   <button class="beatBtn off" id="beatBtn" aria-label="Toggle beat lighting" title="Light that follows the beat" hidden>
-    <svg viewBox="0 0 24 24"><path d="M3 10h2.4v4H3zM7 6.5h2.4v11H7zM10.8 3h2.4v18h-2.4zM14.6 7.5H17v9h-2.4zM18.6 10H21v4h-2.4z"/></svg>
+    <svg viewBox="0 0 24 24"><path d="M3 10h2.4v4H3z"/><path d="M7 6.5h2.4v11H7z"/><path d="M10.8 3h2.4v18h-2.4z"/><path d="M14.6 7.5H17v9h-2.4z"/><path d="M18.6 10H21v4h-2.4z"/></svg>
   </button>
+  <div class="beatMenu" id="beatMenu" hidden>
+    <p>Follow the beat from</p>
+    <button id="beatMic">The room<small>Music playing out loud, on your phone or here. Uses the microphone.</small></button>
+    <button id="beatPc">This computer<small>For headphones. Choose Entire screen and switch on the system audio option.</small></button>
+  </div>
   <button class="starsBtn" id="starsBtn" aria-label="Toggle stars" title="Stars on or off">
     <svg viewBox="0 0 24 24"><path d="M12 2.6l2.9 6 6.6.9-4.8 4.6 1.2 6.5L12 17.5 6.1 20.6l1.2-6.5L2.5 9.5l6.6-.9z"/></svg>
   </button>
@@ -1225,14 +1241,20 @@ const pools = [...document.querySelectorAll('.pool')];
 const calm = matchMedia('(prefers-reduced-motion:reduce)');
 
 let beatDeaf = 0;        // when to say that nothing is being heard; 0 once it has been settled
+let beatRoom = false;
+const bars = [...document.querySelectorAll('#beatBtn path')];
 
 function moveLight(){
   const s = playing ? Beat.read() : null;
   if (!playing && beatDeaf) beatDeaf = Date.now() + 5000;
   else if (beatDeaf && Date.now() > beatDeaf){
     beatDeaf = 0;
-    if (!s) toast('No sound heard yet. Is Spotify playing on this computer, not on your phone?');
+    if (!s) toast(beatRoom ? 'No music heard yet. Turn it up, or move it closer to this computer.'
+      : 'This computer is not playing any sound. If the music is on your phone, choose The room instead.');
   }
+  // The icon moves whenever something is heard, so it is plain that it is working.
+  const lift = s ? [s.high, s.voice, Math.min(1, s.bass * 0.7 + s.kick * 0.5), s.voice, s.high] : [0, 0, 0, 0, 0];
+  bars.forEach((b, i) => { b.style.transform = `scaleY(${(0.35 + 0.75 * lift[i]).toFixed(2)})`; });
   $('app').classList.toggle('beat', !!s);
   if (!s) return restLight();
   const swing = calm.matches ? 0.35 : 1;
@@ -1250,17 +1272,34 @@ function restLight(){
 }
 function showBeat(){
   $('beatBtn').classList.toggle('off', !Beat.on);
-  if (!Beat.on){ $('app').classList.remove('beat'); restLight(); }
+  if (!Beat.on){
+    $('app').classList.remove('beat'); restLight();
+    for (const b of bars) b.style.transform = '';
+  }
 }
 $('beatBtn').hidden = !Beat.supported;
 for (const b of ['lyricsBtn', 'deckBtn']) $(b).classList.toggle('solo', !Beat.supported);
-$('beatBtn').onclick = async () => {
+$('beatBtn').onclick = () => {
   if (Beat.on){ Beat.stop(); showBeat(); return; }
-  const got = await Beat.start(showBeat);
-  if (got === 'silent') toast('No sound was shared. Choose Entire screen and switch on the system audio option.');
-  if (got === 'on'){ beatDeaf = Date.now() + 5000; toast('The light now follows the music on this computer.'); }
-  showBeat();
+  $('beatMenu').hidden = !$('beatMenu').hidden;
 };
+document.addEventListener('pointerdown', e => {
+  if (!$('beatMenu').contains(e.target) && !$('beatBtn').contains(e.target)) $('beatMenu').hidden = true;
+});
+async function listen(isRoom){
+  $('beatMenu').hidden = true;
+  const got = await (isRoom ? Beat.microphone : Beat.computer)(showBeat);
+  if (got === 'on'){
+    beatRoom = isRoom; beatDeaf = Date.now() + 6000;
+    toast(isRoom ? 'Listening to the room.' : "Listening to this computer's sound.");
+  }
+  if (got === 'none') toast('No microphone was found on this computer.');
+  if (got === 'no' && isRoom) toast('The microphone was not allowed. Click the icon beside the address to allow it.');
+  if (got === 'silent') toast('No sound was shared. Choose Entire screen and switch on the system audio option.');
+  showBeat();
+}
+$('beatMic').onclick = () => listen(true);
+$('beatPc').onclick = () => listen(false);
 
 /* ---------------- install ----------------
    Chrome and Edge can put the page in a window of its own with an icon. */

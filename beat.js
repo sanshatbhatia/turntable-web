@@ -1,21 +1,25 @@
 'use strict';
-/* Listening to what the computer is playing, so the light can follow it.
+/* Listening to the music, so the light can follow it. Spotify does not give its
+   sound to other apps, so there are two ways round that:
 
-   Spotify does not give its sound to other apps, so this asks the browser for
-   the computer's own output. The browser shows its sharing box every time; that
-   cannot be remembered or skipped. Only loudness is measured. Nothing is
-   recorded, kept or sent, and the picture that comes with it is dropped. */
+   - the microphone, for music playing out loud on any device in the room. The
+     browser asks once.
+   - this computer's own sound, for headphones. The browser shows its sharing box
+     every time; that cannot be remembered or skipped. The picture that comes
+     with it is dropped.
+
+   Only loudness is measured. Nothing is recorded, kept or sent. */
 const Beat = (() => {
   const BANDS = [[35, 150], [300, 2000], [3500, 11000]];     // kick and bass, voices, cymbals
   const KICK_GAP = 340;   // ms. Never more than three pulses a second, to stay clear of strobing
 
   let ctx = null, stream = null, node = null, bins = null;
-  let peak, level, average, kick, lastKick, lastSound, lastRead, onEnd = null;
+  let peak, level, floor, average, kick, lastKick, lastSound, lastRead, onEnd = null, room = false, loud = 0;
 
   const supported = !!(navigator.mediaDevices && navigator.mediaDevices.getDisplayMedia);
 
-  function follow(source){
-    stream = source;
+  function follow(source, isRoom){
+    stream = source; room = isRoom; floor = null; loud = 0;
     ctx = new AudioContext();
     ctx.resume();
     node = ctx.createAnalyser();
@@ -28,8 +32,27 @@ const Beat = (() => {
     lastKick = 0; lastSound = performance.now(); lastRead = lastSound;
   }
 
+  function keep(sound, isRoom, ended){
+    stop();
+    onEnd = ended;
+    sound.addEventListener('ended', () => { const f = onEnd; stop(); if (f) f(); });
+    follow(new MediaStream([sound]), isRoom);
+    return 'on';
+  }
+
+  /** Resolves to 'on', 'none' when there is no microphone, or 'no' when declined. */
+  async function microphone(ended){
+    try {
+      // The clean-up meant for calls would strip out exactly the music.
+      const got = await navigator.mediaDevices.getUserMedia({
+        audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false }
+      });
+      return keep(got.getAudioTracks()[0], true, ended);
+    } catch (e) { return e.name === 'NotFoundError' ? 'none' : 'no'; }
+  }
+
   /** Resolves to 'on', 'silent' when no sound was shared, or 'no' when declined. */
-  async function start(ended){
+  async function computer(ended){
     let got;
     try {
       got = await navigator.mediaDevices.getDisplayMedia({
@@ -41,11 +64,7 @@ const Beat = (() => {
     const sound = got.getAudioTracks()[0];
     got.getVideoTracks().forEach(t => t.stop());
     if (!sound) return 'silent';
-    stop();
-    onEnd = ended;
-    sound.addEventListener('ended', () => { const f = onEnd; stop(); if (f) f(); });
-    follow(new MediaStream([sound]));
-    return 'on';
+    return keep(sound, false, ended);
   }
 
   function stop(){
@@ -68,11 +87,21 @@ const Beat = (() => {
       for (let i = a; i <= b; i++) if (bins[i] > -100) sum += Math.pow(10, bins[i] / 10);
       return Math.sqrt(sum);
     });
-    if (Math.max(...raw) > 0.0004) lastSound = now;
+    let least = [0.0008, 0.0008, 0.0008];
+    if (room){
+      // A room is never silent. Its own hush is learned from the quietest moments
+      // and taken away, or the light would flicker at a fan. It may only ever take
+      // a small share of the music, since a loud song has no quiet moments either.
+      floor = floor ? floor.map((f, i) => Math.min(raw[i], f * Math.exp(dt / 15000))) : raw.slice();
+      least = [0.0025, 0.0025, 0.0025];
+      loud += (Math.max(...raw) - loud) * (1 - Math.exp(-dt / 400));
+      if (loud > 0.0014) lastSound = now;
+      raw.forEach((v, i) => { raw[i] = Math.max(0, v - Math.min(floor[i] * 1.6, peak[i] * 0.15)); });
+    } else if (Math.max(...raw) > 0.0004) lastSound = now;
 
     raw.forEach((v, i) => {
       // Measured against the song's own recent loudest, so volume does not matter.
-      peak[i] = Math.max(v, peak[i] * Math.exp(-dt / 9000), 0.0008);
+      peak[i] = Math.max(v, peak[i] * Math.exp(-dt / 9000), least[i]);
       const want = Math.pow(v / peak[i], 1.3);
       const pace = want > level[i] ? 35 : 240;            // up at once, down gently
       level[i] += (want - level[i]) * (1 - Math.exp(-dt / pace));
@@ -88,5 +117,5 @@ const Beat = (() => {
     return { bass: level[0], voice: level[1], high: level[2], kick };
   }
 
-  return { supported, start, stop, read, follow, get on(){ return !!node; } };
+  return { supported, microphone, computer, stop, read, get on(){ return !!node; } };
 })();

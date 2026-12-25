@@ -20,9 +20,13 @@ timing. The lines icon at the top right turns them off, and then nothing is sent
 ## Beat lighting
 
 On a computer, the bars icon at the top right makes the light follow the music.
-The browser asks to share your screen: choose **Entire screen** and switch on
-the system audio option. The picture is dropped at once and only loudness is
-measured; nothing is recorded or sent. The browser asks again each time.
+
+- **The room** uses the microphone, so it hears music playing out loud on any
+  device. The browser asks once.
+- **This computer** is for headphones. Choose **Entire screen** and switch on the
+  system audio option. The browser asks each time, and the picture is dropped.
+
+Only loudness is measured; nothing is recorded or sent.
 
 ## Hiding the turntable
 
