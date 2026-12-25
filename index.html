@@ -145,6 +145,40 @@ button{font:inherit;color:inherit;background:none;border:0;cursor:pointer}
 @media (prefers-reduced-motion:reduce){
   .pool{animation:none}
 }
+/* ---------- light around the borders ----------
+   One wheel of the cover's colours turns slowly behind two masks that leave only
+   the edges showing: a wide soft one and a thin bright one at the very rim. */
+@property --rimA{syntax:'<color>';inherits:true;initial-value:transparent}
+@property --rimB{syntax:'<color>';inherits:true;initial-value:transparent}
+@property --rimC{syntax:'<color>';inherits:true;initial-value:transparent}
+.edge{
+  position:fixed;inset:0;z-index:0;pointer-events:none;
+  opacity:0;
+  transition:opacity 1.4s ease,--rimA 1.4s ease,--rimB 1.4s ease,--rimC 1.4s ease;
+}
+.edge.on{opacity:1}
+.rim{
+  position:absolute;inset:0;overflow:hidden;opacity:.42;
+  --m:#000 0,rgb(0 0 0/.62) calc(var(--deep)*.22),rgb(0 0 0/.26) calc(var(--deep)*.52),rgb(0 0 0/.07) calc(var(--deep)*.8),transparent var(--deep);
+  -webkit-mask-image:linear-gradient(to right,var(--m)),linear-gradient(to left,var(--m)),linear-gradient(to bottom,var(--m)),linear-gradient(to top,var(--m));
+  mask-image:linear-gradient(to right,var(--m)),linear-gradient(to left,var(--m)),linear-gradient(to bottom,var(--m)),linear-gradient(to top,var(--m));
+}
+.rim.wide{--deep:26vmin}
+.rim.thin{--deep:5vmin}
+.rim i{
+  position:absolute;left:50%;top:50%;width:150vmax;height:150vmax;margin:-75vmax 0 0 -75vmax;
+  background:conic-gradient(var(--rimA),var(--rimC),var(--rimB),var(--rimC),var(--rimA),var(--rimB),var(--rimA));
+  animation:spin 40s linear infinite;will-change:transform;
+}
+.playing-light .rim{animation:rimBreathe 3.2s ease-in-out infinite}
+.playing-light.beat .rim{animation:none}
+@keyframes rimBreathe{0%,100%{opacity:.34}50%{opacity:.72}}
+@media (prefers-reduced-motion:reduce){ .rim i,.playing-light .rim{animation:none} }
+
+/* The small type sits in the corners, right where the light is, so it takes the
+   full ink colour while the borders are lit. */
+#app.lit{--ink-soft:color-mix(in srgb,var(--ink) 88%,var(--paper))}
+
 /* Beat lighting: the page sets scale, translate and opacity on each pool from
    the sound. Those stack on top of the travelling waves rather than replacing
    them. The slow breathing stops, since the music is doing that job now. */
@@ -664,6 +698,7 @@ button{font:inherit;color:inherit;background:none;border:0;cursor:pointer}
   <div class="stars" id="stars"></div>
   <div class="ambient" id="ambientA"><i class="pool p1"></i><i class="pool p2"></i><i class="pool p3"></i></div>
   <div class="ambient" id="ambientB"><i class="pool p1"></i><i class="pool p2"></i><i class="pool p3"></i></div>
+  <div class="edge" id="edge"><div class="rim wide"><i></i></div><div class="rim thin"><i></i></div></div>
   <div class="wallclock">
     <div><span class="hm" id="clockHM">00:00</span><span class="ss" id="clockSS">00</span></div>
     <div class="date" id="clockDate"></div>
@@ -1114,6 +1149,7 @@ function applyAmbient(colours){
   if (!a){
     el.ambientA.classList.remove('on');
     el.ambientB.classList.remove('on');
+    $('edge').classList.remove('on'); $('app').classList.remove('lit');
     ambientFront = null;
     return;
   }
@@ -1130,6 +1166,15 @@ function applyAmbient(colours){
     `radial-gradient(closest-side, rgba(${b.r},${b.g},${b.b},${alpha * 0.85}), rgba(0,0,0,0) 74%)`;
   pools[2].style.background =
     `radial-gradient(closest-side, rgba(${mid.r},${mid.g},${mid.b},${alpha * 0.7}), rgba(0,0,0,0) 76%)`;
+  // The rim is thin, so its colours are lifted at night to carry across the room.
+  const rim = c => {
+    const up = v => Math.round(dark ? v + (255 - v) * 0.12 : v);
+    return `rgb(${up(c.r)} ${up(c.g)} ${up(c.b)} / ${dark ? 1 : 0.7})`;
+  };
+  $('edge').style.setProperty('--rimA', rim(a));
+  $('edge').style.setProperty('--rimB', rim(b));
+  $('edge').style.setProperty('--rimC', rim(mid));
+  $('edge').classList.add('on'); $('app').classList.add('lit');
   next.classList.add('on');
   if (ambientFront) ambientFront.classList.remove('on');
   ambientFront = next;
@@ -1238,6 +1283,7 @@ showDeck();
    lifts them all. When the sound stops, or Spotify is playing on some other
    device, the pools go back to breathing by themselves. */
 const pools = [...document.querySelectorAll('.pool')];
+const rims = [...document.querySelectorAll('.rim')];
 const calm = matchMedia('(prefers-reduced-motion:reduce)');
 
 let beatDeaf = 0;        // when to say that nothing is being heard; 0 once it has been settled
@@ -1265,9 +1311,13 @@ function moveLight(){
     p.style.scale = `${(0.94 + 0.16 * v).toFixed(3)} ${(0.80 + 0.46 * v).toFixed(3)}`;
     p.style.translate = `0 ${(5 - 15 * v).toFixed(2)}%`;
   });
+  // The wide glow takes the bass and the kick, the bright rim takes the voice.
+  rims[0].style.opacity = (0.20 + 0.62 * Math.min(1, push[0]) * swing).toFixed(3);
+  rims[1].style.opacity = (0.30 + 0.70 * Math.min(1, s.voice * 0.6 + s.kick * 0.55) * swing).toFixed(3);
 }
 function restLight(){
   if (!pools[0].style.opacity) return;
+  for (const r of rims) r.style.opacity = '';
   for (const p of pools) p.style.opacity = p.style.scale = p.style.translate = '';
 }
 function showBeat(){

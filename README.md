@@ -28,6 +28,9 @@ On a computer, the bars icon at the top right makes the light follow the music.
 
 Only loudness is measured; nothing is recorded or sent.
 
+The light runs round all four borders in the cover's colours. With this off it
+breathes slowly instead.
+
 ## Hiding the turntable
 
 The disc icon at the top right puts the turntable away and gives the lyrics the
