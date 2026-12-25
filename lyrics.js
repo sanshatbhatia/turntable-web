@@ -1,0 +1,512 @@
+'use strict';
+/* Synced lyrics: finding them, reading them, and three ways of drawing them.
+
+   Every scene is a pure function of the playback position, so pausing, seeking
+   and skipping need no special handling: whatever the clock says, that is the
+   picture. The Android app's Lyrics.kt and LyricScenes.kt follow this file. */
+const Lyrics = (() => {
+
+  /* ------------------------------------------------------------ finding */
+
+  const HOST = 'https://lrclib.net';
+  const HEADERS = { 'Lrclib-Client': 'vinyl-lyrics-display/1.0' };
+  const TOLERANCE = 2.5;      // seconds; further out is a different recording
+
+  // "(feat. X)", '(From "Film")', "- 2011 Remaster": true of the release, not the song.
+  const NOISE = '(?:feat\\.?|ft\\.?|with|from|remaster(?:ed)?|version|edit|live|mono|stereo|deluxe|bonus|explicit|original)';
+  const cleanTitle = t => t
+    .replace(new RegExp(`\\s*[(\\[][^)\\]]*\\b${NOISE}(?![\\p{L}])[^)\\]]*[)\\]]`, 'giu'), '')
+    .replace(new RegExp(`\\s+-\\s+.*\\b${NOISE}(?![\\p{L}]).*$`, 'iu'), '')
+    .trim() || t;
+
+  const norm = s => (s || '').normalize('NFKD').toLowerCase().replace(/[^\p{L}\p{N}]/gu, '');
+  const splitArtists = s => (s || '').split(/\s*(?:,|;|&|\bfeat\.?|\bft\.?|\sx\s)\s*/i).filter(Boolean);
+
+  class Busy extends Error {
+    constructor(seconds){ super('busy'); this.seconds = seconds; }
+  }
+
+  async function ask(path, params){
+    const url = HOST + path + (params ? '?' + new URLSearchParams(params) : '');
+    const r = await fetch(url, { headers: HEADERS, referrerPolicy: 'no-referrer' });
+    if (r.status === 404 || r.status === 400) return null;
+    if (!r.ok) throw new Busy(Number(r.headers.get('retry-after')) || 30);
+    return r.json();
+  }
+
+  function pick(list, track){
+    const title = norm(cleanTitle(track.title));
+    const artists = (track.artists || splitArtists(track.artist)).map(norm).filter(Boolean);
+    return (list || [])
+      .filter(x => x.hasSyncedLyrics || x.hasWordSync)
+      .filter(x => Math.abs(x.duration - track.ms / 1000) <= TOLERANCE)
+      .filter(x => norm(cleanTitle(x.trackName)) === title)
+      .filter(x => { const a = norm(x.artistName); return artists.some(b => a.includes(b) || b.includes(a)); })
+      .sort((x, y) => (y.hasWordSync - x.hasWordSync) ||
+        Math.abs(x.duration - track.ms / 1000) - Math.abs(y.duration - track.ms / 1000))[0];
+  }
+
+  /** Resolves to an array of lines, or null when the song has no timed lyrics. */
+  async function find(track){
+    const artists = track.artists || splitArtists(track.artist);
+    const exact = await ask('/api/get', {
+      track_name: track.title, artist_name: artists[0] || track.artist,
+      album_name: track.album || '', duration: Math.round(track.ms / 1000)
+    });
+    if (exact && exact.hasWordSync) return read(exact);
+
+    // Somebody may have timed another copy of the same recording word by word. And
+    // a copy marked instrumental is not the last word: film songs are often listed
+    // under the composer first, with the words filed under the singer.
+    const title = cleanTitle(track.title);
+    let best = pick(await ask('/api/v2/search', { track_name: title, artist_name: artists[0] || '' }), track);
+    if (!best && !(exact && exact.syncedLyrics))
+      best = pick(await ask('/api/v2/search', { track_name: title }), track);
+
+    if (best && (best.hasWordSync || !(exact && exact.syncedLyrics))){
+      const full = await ask('/api/get/' + best.id);
+      const lines = full && read(full);
+      if (lines) return lines;
+    }
+    return exact ? read(exact) : null;
+  }
+
+  /* ------------------------------------------------------------ reading */
+
+  const CJK = /[\u3040-\u30ff\u3400-\u9fff]/;
+  const RTL = /[\u0590-\u08ff\ufb1d-\ufdff\ufe70-\ufeff]/;
+
+  function read(record){
+    const lines = tidy(record.hasWordSync ? parseLyricsfile(record.lyricsfile || '') : []);
+    if (lines.length) return lines;
+    const plain = tidy(parseLrc(record.syncedLyrics || ''));
+    return plain.length ? plain : null;
+  }
+
+  function unquote(v){
+    v = v.trim();
+    if (v.length > 1 && v[0] === "'" && v.endsWith("'")) return v.slice(1, -1).replace(/''/g, "'");
+    if (v.length > 1 && v[0] === '"' && v.endsWith('"')){ try { return JSON.parse(v); } catch { return v.slice(1, -1); } }
+    return v;
+  }
+
+  /** The one corner of YAML a lyricsfile uses: a list of lines, each with a list of words. */
+  function parseLyricsfile(text){
+    const lines = [];
+    let inside = false, line = null, word = null;
+    for (const raw of text.split(/\r?\n/)){
+      if (/^lines:/.test(raw)){ inside = true; continue; }
+      if (!inside) continue;
+      if (/^[^\s-]/.test(raw)) break;                  // the next top-level section
+      const m = /^(\s*)(- )?([a-z_]+):(?:\s(.*))?$/.exec(raw);
+      if (!m) continue;
+      const depth = m[1].length + (m[2] ? 2 : 0);
+      if (m[2] && depth === 2){ line = { text:'', start:NaN, end:NaN, words:[] }; lines.push(line); word = null; }
+      else if (m[2] && depth === 4 && line){ word = { text:'', start:NaN, end:NaN }; line.words.push(word); }
+      const target = depth === 4 ? word : line;
+      if (!target) continue;
+      if (m[3] === 'text') target.text = unquote(m[4] || '');
+      else if (m[3] === 'start_ms') target.start = Number(m[4]);
+      else if (m[3] === 'end_ms') target.end = Number(m[4]);
+    }
+    return lines;
+  }
+
+  function parseLrc(text){
+    const lines = [];
+    for (const raw of text.split(/\r?\n/)){
+      const stamps = [...raw.matchAll(/\[(\d+):(\d+(?:[.:]\d+)?)\]/g)];
+      if (!stamps.length) continue;
+      const body = raw.replace(/\[[^\]]*\]/g, '').replace(/<\d+:\d+(?:\.\d+)?>/g, '').trim();
+      for (const s of stamps)
+        lines.push({ text: body, start: Math.round((+s[1] * 60 + parseFloat(s[2].replace(':', '.'))) * 1000), end: NaN, words: [] });
+    }
+    return lines;
+  }
+
+  /** Orders the lines, closes their ends, and makes sure every word has a time. */
+  function tidy(raw){
+    const all = raw.filter(l => Number.isFinite(l.start)).sort((a, b) => a.start - b.start);
+    const out = [];
+    all.forEach((l, i) => {
+      const text = l.text.trim().replace(/\s+/g, ' ');
+      if (!/[\p{L}\p{N}]/u.test(text)) return;          // a rest, or a lone ♪
+      const next = i + 1 < all.length ? all[i + 1].start : l.start + 6000;
+      const end = Math.max(l.start + 200, Math.min(Number.isFinite(l.end) && l.end > l.start ? l.end : next, next));
+      const words = timedWords(l, text, end) || guessWords(text, l.start, end);
+      out.push({ text, start: l.start, end, words, rtl: RTL.test(text) });
+    });
+    return out;
+  }
+
+  function timedWords(l, text, end){
+    const parts = l.words.filter(w => Number.isFinite(w.start) && w.text.trim());
+    if (!parts.length) return null;
+    const flat = s => s.replace(/\s+/g, '');
+    if (flat(parts.map(p => p.text).join('')) !== flat(text)) return null;    // misread: do not trust it
+    // Some files time syllables. Join them back up, unless the script has no spaces.
+    const spaced = parts.map(p => p.text).join('').trim().replace(/\s+/g, ' ') === text;
+    const words = [];
+    let open = false;
+    for (const p of parts){
+      if (open) words[words.length - 1].text += p.text.trim();
+      else words.push({ text: p.text.trim(), start: p.start, end: NaN });
+      open = spaced && !CJK.test(text) && !/\s$/.test(p.text);
+    }
+    words.forEach((w, i) => {
+      if (i) w.start = Math.max(w.start, words[i - 1].start + 1);
+    });
+    words.forEach((w, i) => { w.end = i + 1 < words.length ? words[i + 1].start : Math.max(end, w.start + 120); });
+    return words;
+  }
+
+  /** Only the line is timed, so spread its words over it by length: an estimate. */
+  function guessWords(text, start, end){
+    let parts = text.split(' ');
+    if (CJK.test(text)) parts = parts.flatMap(p => CJK.test(p) ? p.match(/.{1,3}/gu) : [p]);
+    const weight = parts.map(p => 2 + p.length);
+    const total = weight.reduce((a, b) => a + b, 0);
+    const span = Math.min((end - start) * 0.92, total * 95);     // a long gap is a rest, not a slow line
+    let at = start;
+    return parts.map((p, i) => {
+      const from = at;
+      at += span * weight[i] / total;
+      return { text: p, start: from, end: at };
+    });
+  }
+
+  /* ------------------------------------------------------------ drawing */
+
+  const clamp = (x, a = 0, b = 1) => Math.min(b, Math.max(a, x));
+  const ease = x => 1 - Math.pow(1 - clamp(x), 3);
+  const FACE = "Archivo,'Helvetica Neue',Arial,'Nirmala UI','Segoe UI',sans-serif";
+
+  /** The same number for the same line every time, so nothing jumps on a redraw. */
+  function random(seed){
+    let a = (seed * 2654435761 + 1013904223) >>> 0;
+    return () => {
+      a = (a + 0x6D2B79F5) >>> 0;
+      let t = Math.imul(a ^ (a >>> 15), 1 | a);
+      t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    };
+  }
+
+  /** Index of the last entry that has started, or -1. */
+  function current(list, pos){
+    let lo = 0, hi = list.length - 1, at = -1;
+    while (lo <= hi){
+      const mid = (lo + hi) >> 1;
+      if (list[mid].start <= pos){ at = mid; lo = mid + 1; } else hi = mid - 1;
+    }
+    return at;
+  }
+
+  function glow(c, x, y, r, rgb, alpha){
+    const g = c.createRadialGradient(x, y, 0, x, y, r);
+    g.addColorStop(0, `rgba(${rgb},${alpha})`);
+    g.addColorStop(0.35, `rgba(${rgb},${alpha * 0.32})`);
+    g.addColorStop(1, `rgba(${rgb},0)`);
+    c.fillStyle = g;
+    c.beginPath(); c.arc(x, y, r, 0, Math.PI * 2); c.fill();
+  }
+
+  /** A four-pointed star with waisted sides. */
+  function sparkle(c, x, y, r){
+    const k = r * 0.16;
+    c.beginPath();
+    c.moveTo(x, y - r);
+    c.quadraticCurveTo(x + k, y - k, x + r, y);
+    c.quadraticCurveTo(x + k, y + k, x, y + r);
+    c.quadraticCurveTo(x - k, y + k, x - r, y);
+    c.quadraticCurveTo(x - k, y - k, x, y - r);
+    c.fill();
+  }
+
+  /* --- constellation: each line is a chart, each word a star on it --- */
+
+  function layConstellation(c, lines, w, h){
+    return lines.map((line, index) => {
+      const rnd = random(index + 1);
+      let fs = clamp(Math.min(w / 17, h / 15), 13, 30), rows, widths;
+      for (;;){
+        c.font = `600 ${fs}px ${FACE}`;
+        widths = line.words.map(x => c.measureText(x.text).width);
+        rows = []; let row = [], used = 0;
+        widths.forEach((ww, i) => {
+          const need = ww + fs * 1.7;
+          if (row.length && used + need > w * 0.96){ rows.push(row); row = []; used = 0; }
+          row.push(i); used += need;
+        });
+        rows.push(row);
+        const fits = rows.length * fs * 4.1 <= h * 0.94 && Math.max(...widths) <= w * 0.9;
+        if (fits || fs <= 9) break;
+        fs *= 0.9;
+      }
+      const rowH = Math.min(h * 0.30, h * 0.94 / rows.length);
+      const stars = [];
+      rows.forEach((ids, r) => {
+        const text = ids.reduce((a, i) => a + widths[i], 0);
+        const air = Math.min((w * 0.96 - text) / ids.length, fs * 4.2);
+        const wide = text + air * ids.length;
+        let x = (w - wide) * (r ? 0.4 * rnd() : 0.25 + 0.5 * rnd());
+        ids.forEach((i, k) => {
+          const cx = x + air / 2 + widths[i] / 2;
+          x += widths[i] + air;
+          const lift = (k % 2 ? 1 : -1) * rowH * (0.09 + 0.14 * rnd());
+          stars.push({
+            x: line.rtl ? w - cx : cx,
+            y: h / 2 + (r - (rows.length - 1) / 2) * rowH + lift + fs * 0.5,
+            r: fs * (0.42 + 0.22 * rnd()), sway: rnd() * 6.28,
+            // A wrapped line's link comes down from above, where the word would be.
+            under: r > 0 && k === 0
+          });
+        });
+      });
+      return { fs, stars };
+    });
+  }
+
+  function drawConstellation(c, lay, lines, pos, t, ink, tint){
+    const at = current(lines, pos + 350);
+    for (const i of [at - 1, at]){
+      if (i < 0) continue;
+      const line = lines[i], { fs, stars } = lay[i];
+      const next = i + 1 < lines.length ? lines[i + 1].start : Infinity;
+      const away = clamp((pos - (Math.min(next, line.end + 5000) - 350)) / 500);
+      const show = ease((pos - (line.start - 350)) / 500) * (1 - away);
+      if (show <= 0) continue;
+
+      const rise = -fs * 1.2 * ease(away);
+      const p = stars.map(s => ({
+        x: s.x + Math.sin(t / 2300 + s.sway) * 1.6,
+        y: s.y + rise + Math.cos(t / 2900 + s.sway) * 1.6
+      }));
+      c.lineCap = 'round';
+      c.lineWidth = Math.max(1, fs * 0.055);
+
+      line.words.forEach((word, k) => {
+        const on = pos >= word.start;
+        const lit = ease((pos - word.start) / 220);
+        const now = on && pos < word.end;
+
+        if (k){   // the link reaches this star exactly as its word is sung
+          const from = line.words[k - 1].start;
+          const f = clamp((pos - from) / Math.max(60, word.start - from));
+          if (f > 0){
+            const a = p[k - 1], b = p[k];
+            c.strokeStyle = `rgba(${ink},${(stars[k].under ? 0.18 : 0.40) * show})`;
+            c.beginPath(); c.moveTo(a.x, a.y);
+            c.lineTo(a.x + (b.x - a.x) * f, a.y + (b.y - a.y) * f); c.stroke();
+          }
+        }
+        if (!on){
+          c.fillStyle = `rgba(${ink},${0.22 * show})`;
+          c.beginPath(); c.arc(p[k].x, p[k].y, fs * 0.09, 0, 6.29); c.fill();
+          return;
+        }
+        const fresh = 1 - clamp((pos - word.start) / 900);
+        glow(c, p[k].x, p[k].y, stars[k].r * (3.2 + 2.2 * fresh), tint, (0.30 + 0.55 * fresh) * show * lit);
+        c.fillStyle = `rgba(${ink},${(now ? 1 : 0.70) * show * lit})`;
+        sparkle(c, p[k].x, p[k].y, stars[k].r * (0.4 + 0.6 * lit) * (now ? 1.25 : 1));
+        c.font = `600 ${fs}px ${FACE}`; c.textAlign = 'center'; c.textBaseline = 'alphabetic';
+        c.fillStyle = `rgba(${ink},${(now ? 1 : 0.62) * show * lit})`;
+        const drop = fs * 0.3 * (1 - lit);
+        c.fillText(word.text, p[k].x, p[k].y + (stars[k].under ? fs * 1.6 - drop : drop - fs * 0.95));
+      });
+    }
+  }
+
+  /* --- branches: one line grows through the song, words sprout from it --- */
+
+  function layBranches(c, lines, w, h){
+    const fs = clamp(Math.min(w / 18, h / 16), 13, 28);
+    c.font = `600 ${fs}px ${FACE}`;
+    const nodes = [];
+    lines.forEach((line, i) => {
+      const rnd = random(i + 77);
+      line.words.forEach((word, k) => {
+        const n = nodes.length, width = c.measureText(word.text).width;
+        // Neighbours sit on opposite sides, so a word only has to clear the one before last.
+        let x = n ? nodes[n - 1].x + fs * 2.5 + (k ? 0 : fs * 2.6) : 0;
+        if (n > 1) x = Math.max(x, nodes[n - 2].x + (nodes[n - 2].width + width) / 2 + fs * 1.1);
+        nodes.push({
+          x, width, text: word.text, start: word.start, end: word.end,
+          side: n % 2 ? 1 : -1, reach: h * (0.13 + 0.15 * rnd()), lean: (rnd() - 0.5) * fs * 1.4
+        });
+      });
+    });
+    return { fs, nodes, w, h };
+  }
+
+  function headAt(nodes, pos, w){
+    const i = current(nodes, pos);
+    const a = i < 0 ? { x: nodes[0].x - w * 0.6, start: Math.min(0, nodes[0].start - 1) } : nodes[i];
+    const b = nodes[i + 1];
+    if (!b) return a.x + (a.end ? Math.min(w * 0.3, (pos - a.start) * 0.02) : 0);
+    return a.x + (b.x - a.x) * clamp((pos - a.start) / Math.max(1, b.start - a.start));
+  }
+
+  function drawBranches(c, lay, lines, pos, t, ink, tint){
+    const { fs, nodes, w, h } = lay;
+    const head = headAt(nodes, pos, w);
+    // The camera follows the average of where the tip has been and is going, so
+    // it glides even though the tip moves at the speed of the singing.
+    let sum = 0;
+    for (let d = -900; d <= 900; d += 150) sum += headAt(nodes, pos + d, w);
+    const cam = sum / 13 - w * 0.68;
+    const bend = x => h * 0.5 + h * 0.065 * (0.6 * Math.sin(x / (fs * 7.3) + t / 6000) + 0.4 * Math.sin(x / (fs * 4.1) + 1.7 - t / 7900));
+
+    c.lineCap = 'round';
+    c.strokeStyle = `rgba(${ink},0.72)`; c.lineWidth = Math.max(1.4, fs * 0.09);
+    c.beginPath();
+    const tip = Math.min(head, cam + w + 20);
+    for (let x = cam - 10; x < tip; x += 6) x === cam - 10 ? c.moveTo(x - cam, bend(x)) : c.lineTo(x - cam, bend(x));
+    c.lineTo(tip - cam, bend(tip)); c.stroke();
+
+    for (const n of nodes){
+      if (n.x < cam - n.width || n.x > cam + w + n.width) continue;
+      const grow = ease((pos - (n.start - 160)) / 320);
+      if (grow <= 0) continue;
+      const lit = ease((pos - n.start) / 200), now = pos >= n.start && pos < n.end;
+      const strength = now ? 1 : 0.62;
+      const x0 = n.x - cam, y0 = bend(n.x);
+      const x1 = x0 + n.lean * grow, y1 = y0 + n.side * n.reach * grow;
+      c.strokeStyle = `rgba(${ink},${0.40 * grow})`; c.lineWidth = Math.max(1, fs * 0.055);
+      c.beginPath(); c.moveTo(x0, y0);
+      c.quadraticCurveTo(x0, y0 + (y1 - y0) * 0.55, x1, y1); c.stroke();
+      if (lit <= 0) continue;
+      const fresh = 1 - clamp((pos - n.start) / 900);
+      glow(c, x1, y1, fs * (1.2 + 0.9 * fresh), tint, (0.32 + 0.5 * fresh) * lit);
+      c.fillStyle = `rgba(${ink},${strength * lit})`;
+      c.beginPath(); c.arc(x1, y1, fs * (now ? 0.24 : 0.17), 0, 6.29); c.fill();
+      c.font = `600 ${fs}px ${FACE}`; c.textAlign = 'center'; c.textBaseline = 'middle';
+      c.fillText(n.text, x1, y1 + n.side * fs * 1.05);
+    }
+    const hx = head - cam, hy = bend(head);
+    glow(c, hx, hy, fs * 2.1, tint, 0.85);
+    c.fillStyle = `rgba(${ink},1)`;
+    c.beginPath(); c.arc(hx, hy, fs * 0.24, 0, 6.29); c.fill();
+  }
+
+  /* --- wall: the whole song set as one block of capitals, rising --- */
+
+  function layWall(c, lines, w, h){
+    const fs = clamp(Math.min(w / 19, h / 13), 13, 32), lead = fs * 1.32;
+    c.font = `700 ${fs}px ${FACE}`;
+    const space = c.measureText(' ').width * 1.15;
+    const rows = [];
+    let y = 0;
+    lines.forEach((line, i) => {
+      const rnd = random(i + 401);
+      let row = [], used = 0;
+      const flush = () => {
+        if (!row.length) return;
+        const natural = used - space, dice = rnd();
+        const spread = row.length > 2 && natural > w * 0.42 && dice < 0.5;
+        const gap = spread ? space + (w - natural) / (row.length - 1) : space;
+        let x = spread || dice < 0.78 ? 0 : w - natural;
+        for (const word of row){ word.x = line.rtl ? w - x - word.width : x; x += word.width + gap; }
+        rows.push({ y, start: row[0].start, words: row });
+        y += lead;
+        row = []; used = 0;
+      };
+      for (const word of line.words){
+        const text = word.text.toLocaleUpperCase();
+        const squeeze = Math.min(1, w / c.measureText(text).width);
+        const width = c.measureText(text).width * squeeze;
+        if (row.length && used + width > w) flush();
+        // Joined scripts cannot be drawn a letter at a time without falling apart.
+        const loose = /^[\p{Script=Latin}\p{Script=Cyrillic}\p{Script=Greek}\p{N}\p{P}\p{S}]+$/u.test(text);
+        const chars = loose ? [...text] : null;
+        row.push({
+          text, width, squeeze, start: word.start, end: word.end, chars,
+          offsets: chars && chars.map((_, k) => c.measureText(chars.slice(0, k).join('')).width)
+        });
+        used += width + space;
+      }
+      flush();
+      y += lead * 0.28;                               // a breath between lines
+    });
+    return { fs, lead, rows, h };
+  }
+
+  function drawWall(c, lay, lines, pos, t, ink, tint){
+    const { fs, lead, rows, h } = lay;
+    const soon = clamp(current(rows, pos + 300), 0, rows.length - 1);
+    const before = rows[Math.max(0, soon - 1)], row = rows[soon];
+    const pace = clamp((row.start - before.start) * 0.9, 80, 520);
+    const f = clamp((pos - (row.start - 300)) / pace);
+    const cam = before.y + (row.y - before.y) * (f * f * (3 - 2 * f)) - h * 0.52;
+
+    c.textAlign = 'left'; c.textBaseline = 'middle';
+    for (const r of rows){
+      const y = r.y - cam;
+      if (y < -lead || y > h + lead) continue;
+      const age = clamp((pos - r.start) / 14000);
+      for (const word of r.words){
+        const heard = clamp((pos - word.start) / Math.max(90, Math.min(word.end - word.start, 900)));
+        const now = pos >= word.start && pos < word.end;
+        const bright = now ? 1 : 0.94 - 0.42 * age;
+        c.save();
+        c.translate(word.x, y); c.scale(word.squeeze, 1);
+        if (now) glow(c, word.width / 2, 0, Math.max(word.width * 0.75, fs * 1.6), tint, 0.34);
+
+        if (heard <= 0){
+          c.font = `400 ${fs}px ${FACE}`;
+          c.fillStyle = `rgba(${ink},0.24)`; c.fillText(word.text, 0, 0);
+        } else if (word.chars && heard < 1){
+          word.chars.forEach((ch, k) => {
+            const on = clamp(heard * (word.chars.length + 1.5) - k, 0, 1);
+            c.font = `${on > 0 ? 700 : 400} ${fs}px ${FACE}`;
+            c.fillStyle = `rgba(${ink},${0.24 + (bright - 0.24) * on})`;
+            c.fillText(ch, word.offsets[k], on > 0 ? fs * 0.16 * (1 - ease(on)) : 0);
+          });
+        } else {
+          c.font = `700 ${fs}px ${FACE}`;
+          if (heard < 1){
+            c.fillStyle = `rgba(${ink},0.24)`; c.fillText(word.text, 0, 0);
+            c.beginPath();
+            const cut = word.width * heard, rtl = RTL.test(word.text);
+            c.rect(rtl ? word.width - cut : 0, -lead, cut, lead * 2); c.clip();
+          }
+          c.fillStyle = `rgba(${ink},${bright})`; c.fillText(word.text, 0, 0);
+        }
+        c.restore();
+      }
+    }
+  }
+
+  const SCENES = {
+    constellation: { lay: layConstellation, draw: drawConstellation },
+    branches:      { lay: layBranches,      draw: drawBranches },
+    wall:          { lay: layWall,          draw: drawWall }
+  };
+
+  /** Keeps a layout until the song, the style or the size changes. */
+  function painter(canvas){
+    const c = canvas.getContext('2d');
+    let key = null, lay = null;
+    return (style, lines, pos, ink, tint) => {
+      const w = canvas.clientWidth, h = canvas.clientHeight;
+      const ratio = Math.min(2, window.devicePixelRatio || 1);
+      if (!w || !h) return;
+      if (canvas.width !== Math.round(w * ratio) || canvas.height !== Math.round(h * ratio)){
+        canvas.width = Math.round(w * ratio); canvas.height = Math.round(h * ratio);
+        key = null;
+      }
+      c.setTransform(ratio, 0, 0, ratio, 0, 0);
+      c.clearRect(0, 0, w, h);
+      if (!lines || !lines.length) return;
+      if (!key || key.lines !== lines || key.style !== style){
+        key = { lines, style };
+        lay = SCENES[style].lay(c, lines, w, h);
+      }
+      SCENES[style].draw(c, lay, lines, pos, performance.now(), ink, tint);
+    };
+  }
+
+  return { find, read, painter, styles: Object.keys(SCENES), cleanTitle, splitArtists, pick, Busy };
+})();
+
+if (typeof module !== 'undefined') module.exports = Lyrics;

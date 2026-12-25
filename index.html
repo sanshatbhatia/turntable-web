@@ -5,7 +5,11 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="mobile-web-app-capable" content="yes">
-<meta name="theme-color" content="#EDEAE3">
+<meta name="theme-color" content="#EDEAE3" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#131211" media="(prefers-color-scheme: dark)">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" type="image/png" href="icon-192.png">
+<link rel="apple-touch-icon" href="icon-192.png">
 <title>Turntable</title>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -149,13 +153,55 @@ button{font:inherit;color:inherit;background:none;border:0;cursor:pointer}
      on the screen rather than centred in whatever is left beside the rail. */
   padding-inline:clamp(56px,10vw,116px);
 }
-.deck{
-  position:relative;
-  height:96%;
-  aspect-ratio:1.95/1;
-  max-width:100%;   /* on a short wide screen, width wins and the height follows */
-  display:flex;align-items:center;justify-content:center;
+.deckbox{
+  width:100%;height:100%;min-width:0;
+  container-type:size;
+  display:grid;place-items:center;
 }
+.deck{
+  /* Whichever of the two runs out first decides, and the other follows. Setting
+     a height and capping the width squashed the deck on narrower windows, which
+     pushed the needle onto the label. */
+  position:relative;
+  width:min(100cqw,187.2cqh);
+  aspect-ratio:1.95/1;
+}
+
+/* ---------- lyrics ---------- */
+.scene{
+  position:absolute;z-index:2;
+  right:clamp(104px,10vw,116px);
+  top:36px;bottom:76px;
+  width:calc(50% - 60px);
+  display:flex;flex-direction:column;
+  opacity:0;visibility:hidden;
+  transition:opacity .7s ease, visibility 0s .7s;
+}
+#app.lyric .scene{opacity:1;visibility:visible;transition:opacity .7s ease .35s}
+.stage{transition:padding .9s cubic-bezier(.4,0,.2,1)}
+#app.lyric .stage{
+  padding-left:0;
+  padding-right:calc(50% + clamp(104px,10vw,116px) - 60px + 20px);
+}
+#scene{
+  flex:1;min-height:0;width:100%;display:block;cursor:pointer;
+  -webkit-mask-image:linear-gradient(to bottom,transparent 0,#000 11%,#000 89%,transparent 100%);
+  mask-image:linear-gradient(to bottom,transparent 0,#000 11%,#000 89%,transparent 100%);
+}
+.scene[data-style="branches"] #scene{
+  -webkit-mask-image:linear-gradient(to right,transparent 0,#000 16%,#000 92%,transparent 100%);
+  mask-image:linear-gradient(to right,transparent 0,#000 16%,#000 92%,transparent 100%);
+}
+.scenebar{
+  flex:0 0 auto;display:flex;align-items:center;justify-content:center;gap:4px;
+  font-family:var(--font-narrow);font-size:10px;letter-spacing:.3em;text-transform:uppercase;
+  color:var(--ink-soft);
+}
+.scenebar button{min-width:30px;height:28px;padding:0 8px;letter-spacing:inherit;text-transform:inherit}
+.scenebar button:hover{color:var(--ink)}
+.scenebar .step{font-size:15px;letter-spacing:0}
+#lyShift{letter-spacing:.12em;font-variant-numeric:tabular-nums;min-width:52px}
+@media (prefers-reduced-motion:reduce){ .stage,.scene{transition:none!important} }
 
 /* ---------- sleeve ---------- */
 .sleeve{
@@ -555,6 +601,17 @@ button{font:inherit;color:inherit;background:none;border:0;cursor:pointer}
 .starsBtn:hover{opacity:.85}
 .starsBtn svg{width:15px;height:15px;fill:var(--ink)}
 .starsBtn.off svg{fill:none;stroke:var(--ink);stroke-width:1.8}
+.lyricsBtn{
+  position:fixed;top:max(8px,env(safe-area-inset-top,0px));
+  right:calc(max(8px,env(safe-area-inset-right,0px)) + 62px);
+  height:30px;padding:0 8px;display:flex;align-items:center;gap:9px;
+  opacity:.55;transition:opacity .2s ease;z-index:15;
+}
+.lyricsBtn.off{opacity:.22}
+.lyricsBtn:hover{opacity:.9}
+.lyricsBtn svg{width:15px;height:15px;fill:var(--ink)}
+.lyricsBtn span{font-family:var(--font-narrow);font-size:10px;letter-spacing:.3em;text-transform:uppercase}
+.lyricsBtn span:empty{display:none}
 .gear{
   position:fixed;top:max(8px,env(safe-area-inset-top,0px));right:max(8px,env(safe-area-inset-right,0px));
   width:34px;height:34px;display:grid;place-items:center;border-radius:50%;
@@ -581,6 +638,7 @@ button{font:inherit;color:inherit;background:none;border:0;cursor:pointer}
     <div class="date" id="clockDate"></div>
   </div>
   <div class="stage">
+   <div class="deckbox">
     <div class="deck">
       <div class="sleeve">
         <div class="blank">no sleeve</div>
@@ -608,6 +666,17 @@ button{font:inherit;color:inherit;background:none;border:0;cursor:pointer}
       <div class="weight" id="weight"></div>
       <div class="arm" id="arm"><div class="head"></div></div>
       <div class="pivot"></div>
+    </div>
+   </div>
+  </div>
+
+  <div class="scene" id="sceneBox">
+    <canvas id="scene"></canvas>
+    <div class="scenebar">
+      <button id="lyStyle" title="Change the lyric style"></button>
+      <button class="step" id="lyBack" aria-label="Lyrics earlier" title="Lyrics earlier">−</button>
+      <button id="lyShift" title="Reset the timing"></button>
+      <button class="step" id="lyFwd" aria-label="Lyrics later" title="Lyrics later">+</button>
     </div>
   </div>
 
@@ -645,6 +714,10 @@ button{font:inherit;color:inherit;background:none;border:0;cursor:pointer}
     </button>
   </div>
 
+  <button class="lyricsBtn" id="lyricsBtn" aria-label="Toggle lyrics">
+    <span id="lyNote"></span>
+    <svg viewBox="0 0 24 24"><path d="M3 5h18v2.4H3zM3 10.8h12v2.4H3zM3 16.6h15V19H3z"/></svg>
+  </button>
   <button class="starsBtn" id="starsBtn" aria-label="Toggle stars">
     <svg viewBox="0 0 24 24"><path d="M12 2.6l2.9 6 6.6.9-4.8 4.6 1.2 6.5L12 17.5 6.1 20.6l1.2-6.5L2.5 9.5l6.6-.9z"/></svg>
   </button>
@@ -686,6 +759,7 @@ button{font:inherit;color:inherit;background:none;border:0;cursor:pointer}
     </div>
     <p class="note" id="pairNote" hidden></p>
     <div class="field" style="margin-top:1.2rem">
+      <button class="btn" id="install" hidden>Install as an app</button>
       <button class="btn" id="close">Back to the record</button>
     </div>
     <p class="note">A pairing link carries your refresh token in the address. Send it over your own network only, and open it once — the page strips it from the URL immediately.</p>
@@ -701,6 +775,7 @@ button{font:inherit;color:inherit;background:none;border:0;cursor:pointer}
 
 <div class="toast" id="toast"></div>
 
+<script src="lyrics.js"></script>
 <script>
 'use strict';
 
@@ -837,6 +912,7 @@ function paint(item, isPlaying){
 
   if (!item){
     nowId = null; duration = 0; progress = 0;
+    loadLyrics(null);
     el.track.textContent = 'Nothing playing';
     el.artist.textContent = 'Start something on Spotify';
     el.vTitle.textContent = ''; el.vArtist.textContent = '';
@@ -846,6 +922,7 @@ function paint(item, isPlaying){
   }
   if (item.id === nowId) return;
   nowId = item.id;
+  loadLyrics(item);
 
   const artists = (item.artists || []).map(a => a.name).join(', ');
   const album   = item.album ? item.album.name : '';
@@ -892,6 +969,8 @@ function tick(){
   }
   el.bar.style.width = duration ? (progress / duration * 100) + '%' : '0%';
   el.clock.textContent = mmss(progress) + ' / ' + mmss(duration);
+  if (lyOn)                    // with no lines this clears the last song away
+    paintScene(lyStyle, lyrics, progress - lyShift, inkColour, glowColour);
   requestAnimationFrame(tick);
 }
 
@@ -987,6 +1066,7 @@ function coverColours(url){
 let ambientFront = null;
 function applyAmbient(colours){
   const a = colours[0];
+  tintLyrics(a);
   if (!a){
     el.ambientA.classList.remove('on');
     el.ambientB.classList.remove('on');
@@ -1010,6 +1090,108 @@ function applyAmbient(colours){
   if (ambientFront) ambientFront.classList.remove('on');
   ambientFront = next;
 }
+
+/* ---------------- lyrics ----------------
+   Found once per song and kept for the session. The deck only makes room when
+   there is something to show, and does not slide back and forth in between. */
+const paintScene = Lyrics.painter($('scene'));
+const lyricsSeen = new Map();
+let lyrics = null, lyTimer = 0, lyItem = null, lyCover = null;
+let lyOn = store.get('lyrics') !== '0';
+let lyStyle = Lyrics.styles.includes(store.get('style')) ? store.get('style') : Lyrics.styles[0];
+let lyShift = Number(store.get('shift')) || 0;      // ms; positive shows the words later
+let inkColour = '26,25,23', glowColour = '190,170,130';
+
+function tintLyrics(c){
+  lyCover = c;
+  const dark = matchMedia('(prefers-color-scheme: dark)').matches;
+  inkColour = dark ? '232,228,219' : '26,25,23';
+  // Glows sit on the bare ground, so the cover's colour is lightened to carry.
+  const up = v => Math.round(dark ? v + (255 - v) * 0.30 : v);
+  glowColour = c ? `${up(c.r)},${up(c.g)},${up(c.b)}` : (dark ? '200,186,150' : '150,132,96');
+}
+matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => tintLyrics(lyCover));
+tintLyrics(null);
+
+function showLyrics(){
+  $('app').classList.toggle('lyric', lyOn && !!lyrics);
+  $('lyricsBtn').classList.toggle('off', !lyOn);
+  $('sceneBox').dataset.style = lyStyle;
+  $('lyStyle').textContent = lyStyle;
+  $('lyShift').textContent = (lyShift > 0 ? '+' : lyShift < 0 ? '−' : '') + (Math.abs(lyShift) / 1000).toFixed(1) + 's';
+}
+function note(text){ $('lyNote').textContent = text; }
+
+function loadLyrics(item){
+  lyItem = item;
+  clearTimeout(lyTimer);
+  if (!item){ lyrics = null; note(''); showLyrics(); return; }
+  if (!lyOn){ lyrics = null; return; }
+  const id = item.id;
+  const done = lines => {
+    if (id !== nowId) return;                       // the song moved on meanwhile
+    lyrics = lines;
+    note(lines ? '' : 'no lyrics');
+    showLyrics();
+  };
+  if (lyricsSeen.has(id)) return done(lyricsSeen.get(id));
+  lyrics = null; note('');
+  const track = {
+    title: item.name, artists: (item.artists || []).map(a => a.name),
+    album: item.album ? item.album.name : '', ms: item.duration_ms
+  };
+  // A pause first, so skipping through a queue does not ask about every song.
+  const go = async tries => {
+    try {
+      const lines = await Lyrics.find(track);
+      lyricsSeen.set(id, lines);
+      done(lines);
+    } catch (e) {
+      if (id !== nowId) return;
+      if (tries > 0) lyTimer = setTimeout(() => go(tries - 1), (e.seconds || 15) * 1000 * (1 + Math.random() * 0.3));
+      else { note('lyrics unavailable'); showLyrics(); }
+    }
+  };
+  lyTimer = setTimeout(() => go(2), 500);
+}
+
+function setShift(ms){
+  lyShift = Math.max(-5000, Math.min(5000, ms));
+  store.set('shift', String(lyShift));
+  showLyrics();
+}
+function nextStyle(){
+  lyStyle = Lyrics.styles[(Lyrics.styles.indexOf(lyStyle) + 1) % Lyrics.styles.length];
+  store.set('style', lyStyle);
+  showLyrics();
+}
+$('lyStyle').onclick = nextStyle;
+let sceneDown = 0;
+$('scene').addEventListener('pointerdown', e => { sceneDown = e.clientX; });
+$('scene').addEventListener('click', e => { if (Math.abs(e.clientX - sceneDown) < 10) nextStyle(); });
+$('lyBack').onclick = () => setShift(lyShift - 100);
+$('lyFwd').onclick = () => setShift(lyShift + 100);
+$('lyShift').onclick = () => setShift(0);
+$('lyricsBtn').onclick = () => {
+  lyOn = !lyOn;
+  store.set('lyrics', lyOn ? '1' : '0');
+  if (lyOn) loadLyrics(lyItem); else { clearTimeout(lyTimer); note(''); }
+  showLyrics();
+};
+showLyrics();
+
+/* ---------------- install ----------------
+   Chrome and Edge can put the page in a window of its own with an icon. */
+let installer = null;
+addEventListener('beforeinstallprompt', e => {
+  e.preventDefault(); installer = e; $('install').hidden = false;
+});
+addEventListener('appinstalled', () => { installer = null; $('install').hidden = true; });
+$('install').onclick = async () => {
+  if (!installer) return;
+  installer.prompt(); await installer.userChoice;
+  installer = null; $('install').hidden = true;
+};
 
 /* ---------------- stars ----------------
    Built once. Each star gets its own rate and delay, so none of them blink
@@ -1136,11 +1318,17 @@ async function next(){ await call('/me/player/next', { method:'POST' }); setTime
 async function previous(){ await call('/me/player/previous', { method:'POST' }); setTimeout(poll, 450); }
 
 async function poll(){
+  const asked = Date.now(), before = nowId;
   const d = await call('/me/player');
   if (!d || d.empty){ paint(null, false); return; }
   paint(d.item, d.is_playing);
   if (d.item) duration = d.item.duration_ms;
-  progress = d.progress_ms || 0;
+  // The answer was already half a round trip old when it arrived. Small
+  // disagreements are eased out rather than jumped, or the lyrics would twitch.
+  const fresh = (d.progress_ms || 0) + (d.is_playing ? Math.min(400, (Date.now() - asked) / 2) : 0);
+  const here = progress + (playing ? Date.now() - lastTick : 0);
+  progress = before === nowId && playing && Math.abs(fresh - here) < 400
+    ? here + (fresh - here) * 0.25 : fresh;
   lastTick = Date.now();
   setArm(d.is_playing, duration ? progress / duration : 0);
   if (d.device && typeof d.device.volume_percent === 'number') showVolume(d.device.volume_percent);

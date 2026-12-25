@@ -10,6 +10,18 @@ in that browser's own storage and nowhere else.
 Reading playback state and using the transport controls both require Spotify
 Premium; that is Spotify's rule, not this page's.
 
+## Lyrics
+
+Synced lyrics come from [LRCLIB](https://lrclib.net), which is sent the song's
+title, artist, album and length. They are drawn as a constellation, as branches
+or as a wall of type; click the words to switch, and use − and + to nudge the
+timing. The lines icon at the top right turns them off, and then nothing is sent.
+
+## On a computer
+
+In Chrome or Edge, open Settings on the page and choose **Install as an app** to
+give it a window and an icon of its own.
+
 ## Setup
 
 1. Create an app at [developer.spotify.com/dashboard](https://developer.spotify.com/dashboard).
