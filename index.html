@@ -677,6 +677,13 @@ button{font:inherit;color:inherit;background:none;border:0;cursor:pointer}
 .lyricsBtn svg{width:15px;height:15px;fill:var(--ink)}
 .lyricsBtn span{font-family:var(--font-narrow);font-size:10px;letter-spacing:.3em;text-transform:uppercase}
 .lyricsBtn span:empty{display:none}
+.updateBtn{
+  position:fixed;top:max(8px,env(safe-area-inset-top,0px));left:50%;transform:translateX(-50%);
+  height:30px;padding:0 14px;z-index:15;border-radius:15px;
+  background:var(--ink);color:var(--paper);
+  font-family:var(--font-narrow);font-size:11px;letter-spacing:.2em;text-transform:uppercase;
+}
+.updateBtn:hover{opacity:.85}
 .gear{
   position:fixed;top:max(8px,env(safe-area-inset-top,0px));right:max(8px,env(safe-area-inset-right,0px));
   width:34px;height:34px;display:grid;place-items:center;border-radius:50%;
@@ -780,6 +787,7 @@ button{font:inherit;color:inherit;background:none;border:0;cursor:pointer}
     </button>
   </div>
 
+  <button class="updateBtn" id="updateBtn" hidden>Update ready</button>
   <button class="lyricsBtn" id="lyricsBtn" aria-label="Toggle lyrics" title="Lyrics on or off">
     <span id="lyNote"></span>
     <svg viewBox="0 0 24 24"><path d="M3 5h18v2.4H3zM3 10.8h12v2.4H3zM3 16.6h15V19H3z"/></svg>
@@ -837,6 +845,7 @@ button{font:inherit;color:inherit;background:none;border:0;cursor:pointer}
     <p class="note" id="pairNote" hidden></p>
     <div class="field" style="margin-top:1.2rem">
       <button class="btn" id="install" hidden>Install as an app</button>
+      <button class="btn" id="check">Check for updates</button>
       <button class="btn" id="close">Back to the record</button>
     </div>
     <p class="note">A pairing link carries your refresh token in the address. Send it over your own network only, and open it once — the page strips it from the URL immediately.</p>
@@ -1011,7 +1020,7 @@ function paint(item, isPlaying){
   el.vTitle.textContent = item.name;
   el.vArtist.textContent = artists;
   el.arcTop.textContent = [album, year].filter(Boolean).join(' · ').toLowerCase();
-  setTimeout(pollQueue, 600);
+  songChanged();
   document.title = item.name + ' — ' + artists;
 
   const sleeve = el.art.parentElement;
@@ -1364,6 +1373,43 @@ $('install').onclick = async () => {
   installer = null; $('install').hidden = true;
 };
 
+/* ---------------- updates ----------------
+   The site stamps every file with the time it was published, so a newer stamp
+   than this page's own means there is a newer version. */
+const born = Date.parse(document.lastModified);
+let updateFound = false;
+
+async function newerVersion(){
+  const r = await fetch('./', { method: 'HEAD', cache: 'no-store' });
+  const stamp = Date.parse(r.headers.get('last-modified'));
+  updateFound = r.ok && stamp > born + 999;
+  $('updateBtn').hidden = !updateFound;
+  if (updateFound) $('check').textContent = 'Update now';
+  return updateFound;
+}
+async function update(){
+  $('updateBtn').textContent = $('check').textContent = 'Updating…';
+  // Fetched past the browser's cache, so the reload cannot pick up old pieces.
+  const parts = ['./', ...[...document.querySelectorAll('script[src]')].map(s => s.getAttribute('src'))];
+  try {
+    await Promise.all(parts.map(async p => { if (!(await fetch(p, { cache: 'reload' })).ok) throw 0; }));
+    location.reload();
+  } catch {
+    toast('The update could not be downloaded. Check the connection and try again.');
+    $('updateBtn').textContent = 'Update ready'; $('check').textContent = 'Update now';
+  }
+}
+$('updateBtn').onclick = update;
+$('check').onclick = async () => {
+  if (updateFound) return update();
+  $('check').textContent = 'Checking…';
+  try { if (!await newerVersion()) $('check').textContent = 'You have the latest version'; }
+  catch { $('check').textContent = 'Could not check. Try again'; }
+};
+const lookForUpdate = () => { if (!updateFound) newerVersion().catch(() => {}); };
+setTimeout(lookForUpdate, 4000);
+setInterval(lookForUpdate, 30 * 60 * 1000);
+
 /* ---------------- stars ----------------
    Built once. Each star gets its own rate and delay, so none of them blink
    together, which is what separates a sky from a string of fairy lights. */
@@ -1404,7 +1450,7 @@ function buildStars(n = 90){
    Spotify's own queue endpoint, which returns what is coming next in order.
    Polled far less often than playback state: it changes rarely and the
    endpoint is rate limited. */
-const QUEUE_LENGTH = 6;
+const QUEUE_LENGTH = 5;
 let queueSignature = '';
 
 function drawQueue(items){
@@ -1429,10 +1475,43 @@ function drawQueue(items){
   });
 }
 
-async function pollQueue(){
-  const d = await call('/me/player/queue');
-  if (!d || d.empty || !Array.isArray(d.queue)){ drawQueue([]); return; }
-  drawQueue(d.queue.filter(t => t && t.id).slice(0, QUEUE_LENGTH));
+let upcoming = [];
+let queueTimer = 0;
+
+/** The songs after the one playing now, whether or not the list has caught up with it. */
+function afterNow(list){
+  const at = list.findIndex(t => t.id === nowId);
+  return at < 0 ? list : list.slice(at + 1);
+}
+
+/** A new song: move the list up at once, then fetch the real one. */
+function songChanged(){
+  upcoming = afterNow(upcoming);
+  drawQueue(upcoming.slice(0, QUEUE_LENGTH));
+  pollQueue();
+}
+
+/** Spotify goes on answering with the previous song's queue for a few seconds
+    after a change, so this asks again until the answer is about this song. */
+async function pollQueue(tries = 5){
+  clearTimeout(queueTimer);
+  const about = nowId;
+  const d = await call('/me/player/queue').catch(() => null);
+  if (about !== nowId) return;                    // the song changed while asking; that asks again
+  const again = () => {
+    clearTimeout(queueTimer);
+    if (tries > 0 && nowId) queueTimer = setTimeout(() => pollQueue(tries - 1), 1500);
+  };
+  if (!d) return again();                         // refused or busy: keep what is showing
+  if (d.empty || !Array.isArray(d.queue)){ upcoming = []; drawQueue([]); return; }
+  const list = d.queue.filter(t => t && t.id);
+  const current = !d.currently_playing || d.currently_playing.id === nowId;
+  if (!current){
+    again();
+    if (!list.some(t => t.id === nowId)) return;  // an old list that says nothing about now
+  }
+  upcoming = current ? list : afterNow(list);
+  drawQueue(upcoming.slice(0, QUEUE_LENGTH));
 }
 
 /* ---------------- volume ---------------- */
@@ -1488,6 +1567,7 @@ function nudge(dir){
 async function next(){ await call('/me/player/next', { method:'POST' }); setTimeout(poll, 450); }
 async function previous(){ await call('/me/player/previous', { method:'POST' }); setTimeout(poll, 450); }
 
+let endTimer = 0;
 async function poll(){
   const asked = Date.now(), before = nowId;
   const d = await call('/me/player');
@@ -1502,6 +1582,10 @@ async function poll(){
     ? here + (fresh - here) * 0.25 : fresh;
   lastTick = Date.now();
   setArm(d.is_playing, duration ? progress / duration : 0);
+  // Look again just as the song runs out, so the next one appears straight away.
+  clearTimeout(endTimer);
+  const left = duration - progress;
+  if (d.is_playing && d.item && left < 3000) endTimer = setTimeout(poll, Math.max(0, left) + 400);
   if (d.device && typeof d.device.volume_percent === 'number') showVolume(d.device.volume_percent);
 }
 
@@ -1596,7 +1680,7 @@ async function boot(){
   poll();
   setInterval(poll, 3000);
   pollQueue();
-  setInterval(pollQueue, 15000);
+  setInterval(() => pollQueue(), 15000);
   document.addEventListener('visibilitychange', () => { if (!document.hidden) poll(); });
 
   // keep the screen awake while the record is on display
