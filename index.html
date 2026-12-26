@@ -436,7 +436,7 @@ button{font:inherit;color:inherit;background:none;border:0;cursor:pointer}
 }
 .queue:empty{display:none}
 .qitem{
-  position:relative;flex:0 0 auto;
+  position:relative;flex:0 0 auto;cursor:pointer;
   height:clamp(24px,5.6vh,38px);
   width:calc(clamp(24px,5.6vh,38px) * 1.46);
   /* The entry animation touches transform only. Animating opacity from 0 —
@@ -444,6 +444,11 @@ button{font:inherit;color:inherit;background:none;border:0;cursor:pointer}
      their delay lasts, and indefinitely wherever animations are frozen. */
   animation:qin .45s ease both;
 }
+.qitem::before{content:"";position:absolute;inset:-5px -2px -5px -8px;z-index:3}   /* room for a finger */
+.qsleeve,.qrecord{transition:translate .18s ease}
+.qitem:hover .qsleeve,.qitem:focus-visible .qsleeve{translate:-4px 0}
+.qitem:hover .qrecord,.qitem:focus-visible .qrecord{translate:3px 0}
+.qitem:active{opacity:.6}
 @keyframes qin{
   from{transform:translateX(9px)}
   to  {transform:none}
@@ -571,8 +576,19 @@ button{font:inherit;color:inherit;background:none;border:0;cursor:pointer}
 }
 .progress{
   flex:0 0 auto;height:2px;background:var(--hairline);
-  margin-top:10px;margin-bottom:2px;position:relative;overflow:hidden;
+  margin-top:10px;margin-bottom:2px;position:relative;
+  cursor:pointer;touch-action:none;
 }
+/* The line is two pixels tall; this is what a finger actually lands on. */
+.progress::before{content:"";position:absolute;inset:-10px 0 -16px}
+.progress:focus-visible{outline:1px solid var(--ink-soft);outline-offset:6px}
+.progress b{
+  position:absolute;top:50%;left:0;width:14px;height:14px;margin:-7px;
+  border-radius:50%;background:var(--ink);pointer-events:none;
+  transform:scale(.4);transition:transform .15s ease;
+}
+.progress:hover b{transform:scale(.8)}
+.progress.held b{transform:none}
 .progress i{
   position:absolute;inset:0 auto 0 0;width:0%;
   background:var(--ink); /* driven per frame, so no transition */
@@ -774,7 +790,8 @@ button{font:inherit;color:inherit;background:none;border:0;cursor:pointer}
     </div>
     <div class="clock" id="clock">0:00 / 0:00</div>
   </div>
-  <div class="progress"><i id="bar"></i></div>
+  <div class="progress" id="seek" role="slider" tabindex="0" aria-label="Track position"
+       aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><i id="bar"></i><b id="knob"></b></div>
 
   <div class="volume" id="volume">
     <button class="vbtn" id="volUp" aria-label="Volume up">
@@ -956,6 +973,7 @@ async function call(path, opts = {}){
   if (r.status === 429){ return null; }
   if (r.status === 204 || r.status === 202) return { empty:true };
   if (!r.ok) return null;
+  if (opts.method) return { empty:true };         // a command; its reply is not always JSON
   const text = await r.text();
   return text ? JSON.parse(text) : { empty:true };
 }
@@ -1046,6 +1064,7 @@ function paint(item, isPlaying){
   }
 }
 
+let held = null;             // how far along the bar the finger is, while there is one
 function tick(){
   if (playing && duration){
     const now = Date.now();
@@ -1054,8 +1073,9 @@ function tick(){
   } else {
     lastTick = Date.now();
   }
-  el.bar.style.width = duration ? (progress / duration * 100) + '%' : '0%';
-  el.clock.textContent = mmss(progress) + ' / ' + mmss(duration);
+  const at = held === null ? progress : held * duration;      // follows the finger while it is down
+  el.bar.style.width = $('knob').style.left = duration ? (at / duration * 100) + '%' : '0%';
+  el.clock.textContent = mmss(at) + ' / ' + mmss(duration);
   if (lyOn)                    // with no lines this clears the last song away
     paintScene(lyStyle, lyrics, progress - lyShift, inkColour, glowColour);
   if (Beat.on) moveLight();
@@ -1461,8 +1481,9 @@ function drawQueue(items){
   el.queue.innerHTML = '';
   items.forEach((track, i) => {
     const art = track.album && track.album.images && track.album.images.slice(-1)[0];
-    const item = document.createElement('div');
+    const item = document.createElement('button');
     item.className = 'qitem';
+    item.onclick = () => pick(track, i);
     item.style.animationDelay = (i * 60) + 'ms';
     item.title = `${track.name} — ${(track.artists || []).map(a => a.name).join(', ')}`;
     item.innerHTML =
@@ -1479,8 +1500,8 @@ let upcoming = [];
 let queueTimer = 0;
 
 /** The songs after the one playing now, whether or not the list has caught up with it. */
-function afterNow(list){
-  const at = list.findIndex(t => t.id === nowId);
+function afterNow(list, id = nowId){
+  const at = list.findIndex(t => t.id === id);
   return at < 0 ? list : list.slice(at + 1);
 }
 
@@ -1549,6 +1570,7 @@ function nudge(dir){
   const surface = $('app');
   let x0 = null, y0 = 0, t0 = 0;
   surface.addEventListener('pointerdown', e => {
+    if (e.target.closest('.progress')) return;          // that drag is for the track bar
     x0 = e.clientX; y0 = e.clientY; t0 = Date.now();
   });
   const finish = e => {
@@ -1567,10 +1589,90 @@ function nudge(dir){
 async function next(){ await call('/me/player/next', { method:'POST' }); setTimeout(poll, 450); }
 async function previous(){ await call('/me/player/previous', { method:'POST' }); setTimeout(poll, 450); }
 
+/* ---------------- moving about ---------------- */
+const REFUSED = 'Spotify did not do that. It needs Premium, and a song open on one of your devices.';
+let soughtUntil = 0;        // Spotify goes on reporting the old place for a moment
+let picked = null;          // the record just chosen, until Spotify agrees it is playing
+
+async function seekTo(ms){
+  if (!duration) return;
+  progress = Math.max(0, Math.min(duration - 1000, ms));
+  lastTick = Date.now();
+  setArm(playing, progress / duration);
+  soughtUntil = Date.now() + 2500;
+  const ok = await call('/me/player/seek?position_ms=' + Math.round(progress), { method:'PUT' }).catch(() => null);
+  if (!ok){ soughtUntil = 0; toast(REFUSED); }
+  setTimeout(poll, ok ? 2600 : 0);
+}
+
+(function trackBar(){
+  const bar = $('seek');
+  const along = e => {
+    const r = bar.getBoundingClientRect();
+    return Math.max(0, Math.min(1, (e.clientX - r.left) / r.width));
+  };
+  const letGo = () => { held = null; bar.classList.remove('held'); };
+  bar.addEventListener('pointerdown', e => {
+    if (!duration || e.button) return;
+    bar.setPointerCapture(e.pointerId);
+    held = along(e); bar.classList.add('held');
+  });
+  bar.addEventListener('pointermove', e => { if (held !== null) held = along(e); });
+  bar.addEventListener('pointerup', e => {
+    if (held === null) return;
+    const to = along(e) * duration;
+    letGo(); seekTo(to);
+  });
+  bar.addEventListener('pointercancel', letGo);
+  bar.addEventListener('keydown', e => {
+    const step = { ArrowLeft:-5000, ArrowRight:5000 }[e.key];
+    if (step){ e.preventDefault(); seekTo(progress + step); }
+  });
+  setInterval(() => bar.setAttribute('aria-valuenow', duration ? Math.round(progress / duration * 100) : 0), 1000);
+})();
+
+/** Plays a record from the side. Spotify has no command for that, so this skips
+    forward to it, which also leaves the rest of the queue in its order. */
+async function pick(track, i){
+  if (picked) return;
+  const was = nowId;
+  const mine = picked = { id: track.id, until: Date.now() + 15000 };
+  const asked = call('/me/player/queue').catch(() => null);
+  progress = 0; lastTick = Date.now(); duration = track.duration_ms || 0; soughtUntil = 0;
+  paint(track, true);
+
+  // Counted from what is really playing: the row on screen can be a song behind.
+  let steps = i + 1;
+  const d = await asked;
+  if (d && Array.isArray(d.queue)){
+    let list = d.queue.filter(t => t && t.id);
+    const current = d.currently_playing && d.currently_playing.id;
+    if (current === track.id && was !== track.id) steps = 0;
+    else {
+      if (current !== was) list = afterNow(list, was);
+      steps = (list[i] && list[i].id === track.id ? i : list.findIndex(t => t.id === track.id)) + 1;
+      if (!steps){ picked = null; toast('That record is no longer in the queue.'); return poll(); }
+    }
+  }
+  for (let n = 0; n < steps; n++){
+    if (n) await new Promise(r => setTimeout(r, 250));
+    if (!await call('/me/player/next', { method:'POST' }).catch(() => null)){
+      picked = null; toast(REFUSED); return poll();
+    }
+  }
+  mine.until = Date.now() + 5000;
+  setTimeout(poll, 500);
+}
+
 let endTimer = 0;
 async function poll(){
   const asked = Date.now(), before = nowId;
   const d = await call('/me/player');
+  if (picked){
+    // Still on the way there: the songs being skipped are not worth showing.
+    if (Date.now() < picked.until && (!d || !d.item || d.item.id !== picked.id)) return;
+    picked = null;
+  }
   if (!d || d.empty){ paint(null, false); return; }
   paint(d.item, d.is_playing);
   if (d.item) duration = d.item.duration_ms;
@@ -1578,7 +1680,8 @@ async function poll(){
   // disagreements are eased out rather than jumped, or the lyrics would twitch.
   const fresh = (d.progress_ms || 0) + (d.is_playing ? Math.min(400, (Date.now() - asked) / 2) : 0);
   const here = progress + (playing ? Date.now() - lastTick : 0);
-  progress = before === nowId && playing && Math.abs(fresh - here) < 400
+  progress = before === nowId && Date.now() < soughtUntil ? here
+    : before === nowId && playing && Math.abs(fresh - here) < 400
     ? here + (fresh - here) * 0.25 : fresh;
   lastTick = Date.now();
   setArm(d.is_playing, duration ? progress / duration : 0);
