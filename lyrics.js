@@ -175,6 +175,26 @@ const Lyrics = (() => {
     });
   }
 
+  /* ------------------------------------------------------------ no words */
+
+  /** For a song without lyrics: lines of empty words, so the scenes have something
+      to grow. The same song always gives the same picture. */
+  function silent(track){
+    let seed = 7;
+    for (const ch of track.title + track.ms) seed = (Math.imul(seed, 31) + ch.codePointAt(0)) | 0;
+    const rnd = random(seed), until = track.ms || 600000, lines = [];
+    for (let at = 500; at < until; at += 1500){
+      const start = at, words = [];
+      for (let n = 6 + Math.floor(rnd() * 4); n; n--){
+        const from = at;
+        at += 420 + 560 * rnd();
+        words.push({ text: '', size: rnd(), start: from, end: at });
+      }
+      lines.push({ text: '', start, end: at, words, rtl: false, seed: Math.floor(rnd() * 1e9) });
+    }
+    return lines;
+  }
+
   /* ------------------------------------------------------------ drawing */
 
   const clamp = (x, a = 0, b = 1) => Math.min(b, Math.max(a, x));
@@ -228,10 +248,26 @@ const Lyrics = (() => {
 
   /* --- constellation: each line is a chart, each word a star on it --- */
 
+  /** With no words to leave room for, a chart can wander over the whole sky. */
+  function scatter(line, rnd, fs, w, h){
+    const total = line.words.reduce((a, x) => a + 0.5 + x.size, 0) - 0.5 - line.words[0].size;
+    const back = rnd() < 0.5;
+    let x = 0, side = rnd() < 0.5 ? 1 : -1;
+    return line.words.map((word, k) => {
+      if (k) x += (0.5 + word.size) / total;
+      side = rnd() < 0.75 ? -side : side;
+      return {
+        x: w * (0.14 + 0.72 * (back ? 1 - x : x)), y: h * (0.5 + side * (0.04 + 0.27 * rnd())),
+        r: fs * (0.4 + 0.4 * rnd()), sway: rnd() * 6.28, under: false
+      };
+    });
+  }
+
   function layConstellation(c, lines, w, h){
     return lines.map((line, index) => {
-      const rnd = random(index + 1);
+      const rnd = random(line.seed || index + 1);
       let fs = clamp(Math.min(w / 17, h / 15), 13, roomy(w, h, 30)), rows, widths;
+      if (!line.text) return { fs, stars: scatter(line, rnd, fs, w, h) };
       for (;;){
         c.font = `600 ${fs}px ${FACE}`;
         widths = line.words.map(x => c.measureText(x.text).width);
@@ -327,15 +363,15 @@ const Lyrics = (() => {
     c.font = `600 ${fs}px ${FACE}`;
     const nodes = [];
     lines.forEach((line, i) => {
-      const rnd = random(i + 77);
+      const rnd = random(line.seed || i + 77), bare = !line.text;
       line.words.forEach((word, k) => {
-        const n = nodes.length, width = c.measureText(word.text).width;
+        const n = nodes.length, width = bare ? fs * 1.6 * word.size : c.measureText(word.text).width;
         // Neighbours sit on opposite sides, so a word only has to clear the one before last.
-        let x = n ? nodes[n - 1].x + fs * 2.5 + (k ? 0 : fs * 2.6) : 0;
-        if (n > 1) x = Math.max(x, nodes[n - 2].x + (nodes[n - 2].width + width) / 2 + fs * 1.1);
+        let x = n ? nodes[n - 1].x + (bare ? fs * 1.5 + width : fs * 2.5 + (k ? 0 : fs * 2.6)) : 0;
+        if (n > 1 && !bare) x = Math.max(x, nodes[n - 2].x + (nodes[n - 2].width + width) / 2 + fs * 1.1);
         nodes.push({
           x, width, text: word.text, start: word.start, end: word.end,
-          side: n % 2 ? 1 : -1, reach: h * (0.13 + 0.15 * rnd()), lean: (rnd() - 0.5) * fs * 1.4
+          side: n % 2 ? 1 : -1, reach: h * (0.13 + (bare ? 0.24 : 0.15) * rnd()), lean: (rnd() - 0.5) * fs * 1.4
         });
       });
     });
@@ -509,7 +545,7 @@ const Lyrics = (() => {
     };
   }
 
-  return { find, read, painter, styles: Object.keys(SCENES), cleanTitle, splitArtists, pick, Busy };
+  return { find, read, silent, painter, styles: Object.keys(SCENES), cleanTitle, splitArtists, pick, Busy };
 })();
 
 if (typeof module !== 'undefined') module.exports = Lyrics;

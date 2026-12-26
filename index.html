@@ -240,6 +240,7 @@ button{font:inherit;color:inherit;background:none;border:0;cursor:pointer}
 }
 .scenebar button{min-width:30px;height:28px;padding:0 8px;letter-spacing:inherit;text-transform:inherit}
 .scenebar button:hover{color:var(--ink)}
+.scene.wordless :is(.step,#lyShift){display:none}
 .scenebar .step{font-size:15px;letter-spacing:0}
 #lyShift{letter-spacing:.12em;font-variant-numeric:tabular-nums;min-width:52px}
 @media (prefers-reduced-motion:reduce){ .stage,.scene{transition:none!important} }
@@ -772,7 +773,7 @@ button{font:inherit;color:inherit;background:none;border:0;cursor:pointer}
   <div class="scene" id="sceneBox">
     <canvas id="scene"></canvas>
     <div class="scenebar">
-      <button id="lyStyle" title="Change the lyric style"></button>
+      <button id="lyStyle" title="Change the style"></button>
       <button class="step" id="lyBack" aria-label="Lyrics earlier" title="Lyrics earlier">−</button>
       <button id="lyShift" title="Reset the timing"></button>
       <button class="step" id="lyFwd" aria-label="Lyrics later" title="Lyrics later">+</button>
@@ -1131,7 +1132,7 @@ function tick(){
   el.bar.style.width = $('knob').style.left = duration ? (at / duration * 100) + '%' : '0%';
   el.clock.textContent = mmss(at) + ' / ' + mmss(duration);
   if (lyOn)                    // with no lines this clears the last song away
-    paintScene(lyStyle, lyrics, progress - lyShift, inkColour, glowColour);
+    paintScene(styleNow(), lyrics, progress - (wordless() ? 0 : lyShift), inkColour, glowColour);
   if (Beat.on) moveLight();
   requestAnimationFrame(tick);
 }
@@ -1221,6 +1222,10 @@ const lyricsSeen = new Map();
 let lyrics = null, lyTimer = 0, lyItem = null, lyCover = null;
 let lyOn = store.get('lyrics') !== '0';
 let lyStyle = Lyrics.styles.includes(store.get('style')) ? store.get('style') : Lyrics.styles[0];
+// A song without words has its own choice, so the Wall is still there for the next one with.
+let bareStyle = store.get('bare') || (lyStyle === 'wall' ? 'constellation' : lyStyle);
+const wordless = () => !!lyrics && !lyrics[0].text;
+const styleNow = () => wordless() ? bareStyle : lyStyle;
 let lyShift = Number(store.get('shift')) || 0;      // ms; positive shows the words later
 let inkColour = '26,25,23', glowColour = '190,170,130';
 
@@ -1238,8 +1243,9 @@ tintLyrics(null);
 function showLyrics(){
   $('app').classList.toggle('lyric', lyOn && !!lyrics);
   $('lyricsBtn').classList.toggle('off', !lyOn);
-  $('sceneBox').dataset.style = lyStyle;
-  $('lyStyle').textContent = lyStyle;
+  $('sceneBox').dataset.style = styleNow();
+  $('sceneBox').classList.toggle('wordless', wordless());
+  $('lyStyle').textContent = styleNow();
   $('lyShift').textContent = (lyShift > 0 ? '+' : lyShift < 0 ? '−' : '') + (Math.abs(lyShift) / 1000).toFixed(1) + 's';
 }
 function note(text){ $('lyNote').textContent = text; }
@@ -1252,16 +1258,16 @@ function loadLyrics(item){
   const id = item.id;
   const done = lines => {
     if (id !== nowId) return;                       // the song moved on meanwhile
-    lyrics = lines;
-    note(lines ? '' : 'no lyrics');
+    lyrics = lines || Lyrics.silent(track);         // no words: just the animation
+    note('');
     showLyrics();
   };
-  if (lyricsSeen.has(id)) return done(lyricsSeen.get(id));
-  lyrics = null; note('');
   const track = {
     title: item.name, artists: (item.artists || []).map(a => a.name),
     album: item.album ? item.album.name : '', ms: item.duration_ms
   };
+  if (lyricsSeen.has(id)) return done(lyricsSeen.get(id));
+  lyrics = null; note('');
   // A pause first, so skipping through a queue does not ask about every song.
   const go = async tries => {
     try {
@@ -1270,6 +1276,7 @@ function loadLyrics(item){
       done(lines);
     } catch (e) {
       if (id !== nowId) return;
+      if (!lyrics) done(null);                      // something to watch while it tries again
       if (tries > 0) lyTimer = setTimeout(() => go(tries - 1), (e.seconds || 15) * 1000 * (1 + Math.random() * 0.3));
       else { note('lyrics unavailable'); showLyrics(); }
     }
@@ -1283,6 +1290,11 @@ function setShift(ms){
   showLyrics();
 }
 function nextStyle(){
+  if (wordless()){
+    bareStyle = bareStyle === 'branches' ? 'constellation' : 'branches';
+    store.set('bare', bareStyle);
+    return showLyrics();
+  }
   lyStyle = Lyrics.styles[(Lyrics.styles.indexOf(lyStyle) + 1) % Lyrics.styles.length];
   store.set('style', lyStyle);
   showLyrics();
