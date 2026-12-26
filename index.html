@@ -454,6 +454,9 @@ button{font:inherit;color:inherit;background:none;border:0;cursor:pointer}
      even with fill-mode both — leaves staggered items invisible for as long as
      their delay lasts, and indefinitely wherever animations are frozen. */
 }
+.qitem.now{                               /* the song playing: first, and a little larger */
+  height:clamp(29px,6.8vh,46px);width:calc(clamp(29px,6.8vh,46px) * 1.46);margin-bottom:clamp(3px,.9vh,7px);
+}
 .qitem.fresh{animation:qin .45s ease both}
 .qitem::before{content:"";position:absolute;inset:-5px -2px -5px -8px;z-index:3}   /* room for a finger */
 .qsleeve,.qrecord{transition:translate .18s ease}
@@ -1050,6 +1053,7 @@ function setArm(isPlaying, fraction){
   el.arm.style.transform = `translateY(-50%) rotate(${angle}deg)`;
   el.weight.style.transform = `translateY(-50%) rotate(${angle + 180}deg)`;
 }
+let nowTrack = null;
 let nowId = null, playing = false, progress = 0, duration = 0, lastTick = 0;
 
 const mmss = ms => {
@@ -1069,7 +1073,7 @@ function showPlaying(v){
 function paint(item, isPlaying){
   showPlaying(isPlaying);
   if (!item){
-    nowId = null; duration = 0; progress = 0;
+    nowId = nowTrack = null; duration = 0; progress = 0;
     loadLyrics(null);
     el.track.textContent = 'Nothing playing';
     el.artist.textContent = 'Start something on Spotify';
@@ -1079,7 +1083,7 @@ function paint(item, isPlaying){
     return;
   }
   if (item.id === nowId) return;
-  nowId = item.id;
+  nowId = item.id; nowTrack = item;
   loadLyrics(item);
 
   const artists = (item.artists || []).map(a => a.name).join(', ');
@@ -1503,7 +1507,11 @@ function makeRecord(track){
   item.trackId = track.id;
   item.title = `${track.name} — ${(track.artists || []).map(a => a.name).join(', ')}`;
   item.innerHTML = '<div class="qrecord"></div><div class="qsleeve"></div>';
-  item.onclick = () => pick(track, [...el.queue.children].indexOf(item));
+  item.onclick = () => {
+    if (item.classList.contains('now')) return $('toggle').click();
+    const row = [...el.queue.children].indexOf(item) - 1;       // the first is the one playing
+    pick(track, upcoming[row] && upcoming[row].id === track.id ? row : upcoming.findIndex(t => t.id === track.id));
+  };
   item.onanimationend = () => item.classList.remove('fresh');
   item.ready = true;
   if (art){
@@ -1517,7 +1525,9 @@ function makeRecord(track){
 
 /** Records already on the strip are kept as they are. New ones wait until all their
     covers have arrived, so they appear together and not one by one. */
-async function drawQueue(items){
+async function drawQueue(){
+  // The song playing now heads the strip, and what comes next follows it.
+  const items = nowTrack && upcoming.length ? [nowTrack, ...upcoming.slice(0, QUEUE_LENGTH)] : [];
   const signature = items.map(t => t.id).join(',');
   if (signature === queueSignature) return;     // leave the page alone if nothing moved
   queueSignature = signature;
@@ -1533,11 +1543,13 @@ async function drawQueue(items){
     await Promise.race([Promise.all(waiting), new Promise(r => setTimeout(r, 4000))]);
     if (turn !== queueTurn) return;             // a newer list took over
   }
-  // A new song starts from the top, unless it was picked here and the list stays.
-  const place = queueFor === nowId || el.queue.firstChild === rows[0] ? el.queue.scrollTop : 0;
+  const changed = queueFor !== nowId;           // a new song always starts from the top
+  const place = changed ? 0 : el.queue.scrollTop;
   queueFor = nowId;
   for (const old of [...el.queue.children]) if (!rows.includes(old)) old.remove();
   rows.forEach((row, i) => { if (el.queue.children[i] !== row) el.queue.insertBefore(row, el.queue.children[i] || null); });
+  rows.forEach((row, i) => row.classList.toggle('now', i === 0));
+  if (changed && rows[0]) rows[0].classList.add('fresh');
   el.queue.scrollTop = place;
   queueEnds();
 }
@@ -1565,7 +1577,7 @@ function afterNow(list){
 /** A new song: move the list up at once, then fetch the real one. */
 function songChanged(){
   if (!picked) upcoming = afterNow(upcoming);     // a pick has already seen to it
-  drawQueue(upcoming.slice(0, QUEUE_LENGTH));
+  drawQueue();
   pollQueue();
 }
 
@@ -1581,10 +1593,12 @@ async function pollQueue(tries = 6){
     if (tries > 0 && nowId) queueTimer = setTimeout(() => pollQueue(tries - 1), 1200);
   };
   if (!d || asked < actedAt) return again();      // busy, or out of date: keep what is showing
-  if (d.empty || !Array.isArray(d.queue)){ upcoming = []; drawQueue([]); return; }
+  if (d.empty || !Array.isArray(d.queue)){ upcoming = []; drawQueue(); return; }
   if (d.currently_playing && d.currently_playing.id !== nowId) return again();
-  upcoming = d.queue.filter(t => t && t.id);
-  drawQueue(upcoming.slice(0, QUEUE_LENGTH));
+  // After a pick from a shuffled playlist, Spotify goes on listing the song at its
+  // old place as well as playing it.
+  upcoming = d.queue.filter(t => t && t.id && t.id !== nowId);
+  drawQueue();
 }
 
 /* ---------------- volume ---------------- */
