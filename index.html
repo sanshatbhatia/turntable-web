@@ -426,13 +426,24 @@ button{font:inherit;color:inherit;background:none;border:0;cursor:pointer}
 }
 
 /* ---------- queue ---------- */
+/* The whole strip, from under the buttons to just above the controls. It scrolls,
+   and fades at whichever end has more to see. */
 .queue{
   position:absolute;z-index:12;
-  right:calc(max(0px,env(safe-area-inset-right,0px)) + 44px);
-  top:50%;transform:translateY(-50%);
+  right:calc(max(0px,env(safe-area-inset-right,0px)) + 36px);
+  top:40px;bottom:calc(clamp(36px,6.4vh,46px) + 34px);
+  padding:6px 8px 6px 12px;
   display:flex;flex-direction:column;align-items:flex-end;
   gap:clamp(6px,1.6vh,11px);
+  overflow:hidden auto;overscroll-behavior:contain;touch-action:pan-y;
+  scrollbar-width:none;
+  --up:0px;--down:0px;
+  -webkit-mask-image:linear-gradient(to bottom,transparent 0,#000 var(--up),#000 calc(100% - var(--down)),transparent 100%);
+  mask-image:linear-gradient(to bottom,transparent 0,#000 var(--up),#000 calc(100% - var(--down)),transparent 100%);
 }
+.queue::-webkit-scrollbar{display:none}
+.qitem:first-child{margin-top:auto}      /* a short queue sits in the middle */
+.qitem:last-child{margin-bottom:auto}
 .queue:empty{display:none}
 .qitem{
   position:relative;flex:0 0 auto;cursor:pointer;
@@ -1420,13 +1431,16 @@ function buildStars(n = 90){
    Spotify's own queue endpoint, which returns what is coming next in order.
    Polled far less often than playback state: it changes rarely and the
    endpoint is rate limited. */
-const QUEUE_LENGTH = 5;
+const QUEUE_LENGTH = 20;         // as many as Spotify will say
 let queueSignature = '';
 
+let queueFor = null;
 function drawQueue(items){
   const signature = items.map(t => t.id).join(',');
   if (signature === queueSignature) return;     // leave the DOM alone if nothing moved
   queueSignature = signature;
+  const place = queueFor === nowId ? el.queue.scrollTop : 0;     // a new song starts from the top
+  queueFor = nowId;
 
   el.queue.innerHTML = '';
   items.forEach((track, i) => {
@@ -1434,7 +1448,7 @@ function drawQueue(items){
     const item = document.createElement('button');
     item.className = 'qitem';
     item.onclick = () => pick(track, i);
-    item.style.animationDelay = (i * 60) + 'ms';
+    item.style.animationDelay = (Math.min(i, 8) * 60) + 'ms';
     item.title = `${track.name} — ${(track.artists || []).map(a => a.name).join(', ')}`;
     item.innerHTML =
       '<div class="qrecord"></div>' +
@@ -1444,7 +1458,18 @@ function drawQueue(items){
       `<span class="qnum">${String(i + 1).padStart(2, '0')}</span>`;
     el.queue.appendChild(item);
   });
+  el.queue.scrollTop = place;
+  queueEnds();
 }
+
+/** Fades the end of the strip that has more records past it. */
+function queueEnds(){
+  const q = el.queue, below = q.scrollHeight - q.clientHeight - q.scrollTop;
+  q.style.setProperty('--up', Math.min(30, q.scrollTop) + 'px');
+  q.style.setProperty('--down', Math.min(30, Math.max(0, below)) + 'px');
+}
+el.queue.addEventListener('scroll', queueEnds, { passive:true });
+addEventListener('resize', queueEnds);
 
 let upcoming = [];
 let queueTimer = 0;

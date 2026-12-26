@@ -42,7 +42,7 @@ In Chrome or Edge, open Settings on the page and choose **Install as an app** to
 give it a window and an icon of its own.
 
 Click or drag the track bar to play from that point. Click a record at the side to
-play it.
+play it; the strip scrolls to show more of the queue.
 
 When a newer version is published, **Update ready** appears at the top of the
 screen. Click it to load the new version. Settings also has **Check for updates**.
