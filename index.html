@@ -452,8 +452,8 @@ button{font:inherit;color:inherit;background:none;border:0;cursor:pointer}
   /* The entry animation touches transform only. Animating opacity from 0 —
      even with fill-mode both — leaves staggered items invisible for as long as
      their delay lasts, and indefinitely wherever animations are frozen. */
-  animation:qin .45s ease both;
 }
+.qitem.fresh{animation:qin .45s ease both}
 .qitem::before{content:"";position:absolute;inset:-5px -2px -5px -8px;z-index:3}   /* room for a finger */
 .qsleeve,.qrecord{transition:translate .18s ease}
 .qitem:hover .qsleeve,.qitem:focus-visible .qsleeve{translate:-4px 0}
@@ -464,7 +464,7 @@ button{font:inherit;color:inherit;background:none;border:0;cursor:pointer}
   to  {transform:none}
 }
 @media (prefers-reduced-motion:reduce){
-  .qitem{animation:none}
+  .qitem.fresh{animation:none}
 }
 .qsleeve{
   position:absolute;left:0;top:0;bottom:0;
@@ -950,15 +950,30 @@ async function exchange(code){
   keep(j);
   store.del('ver');
 }
-async function renew(){
-  if (!refresh) return false;
+let renewing = null;
+/** One renewal at a time: each uses up the old token, so a second one alongside it
+    would be refused and look like being signed out. */
+function renew(){
+  return renewing = renewing || renewOnce().catch(() => false).finally(() => { renewing = null; });
+}
+async function renewOnce(){
+  // Another window of this app may have renewed already.
+  if (Number(store.get('exp') || 0) > Date.now() && store.get('tok') && store.get('tok') !== token){
+    token = store.get('tok'); expires = Number(store.get('exp')); refresh = store.get('ref') || refresh;
+    return true;
+  }
+  const used = refresh = store.get('ref') || refresh;
+  if (!used) return false;
   const r = await fetch(TOKEN_URL, {
     method:'POST', headers:{'Content-Type':'application/x-www-form-urlencoded'},
-    body: new URLSearchParams({ grant_type:'refresh_token', refresh_token:refresh, client_id:clientId })
+    body: new URLSearchParams({ grant_type:'refresh_token', refresh_token:used, client_id:clientId })
   });
-  if (!r.ok){ signOut(); return false; }
-  keep(await r.json());
-  return true;
+  if (r.ok){ keep(await r.json()); return true; }
+  // Only a refusal ends the session. Spotify being busy is not one.
+  if (r.status === 400 || r.status === 401){
+    if ((store.get('ref') || used) === used) signOut();
+  }
+  return false;
 }
 function keep(j){
   token   = j.access_token;
@@ -974,19 +989,42 @@ function signOut(){
 }
 
 /* ---------------- Spotify calls ---------------- */
-async function call(path, opts = {}){
+let restUntil = 0;           // Spotify asked for a pause
+let actedAt = 0;             // when the last command went out or came back
+async function call(path, opts = {}, again = true){
+  if (!opts.method && Date.now() < restUntil) return null;
   if (Date.now() > expires && !(await renew())) return null;
   const r = await fetch(API + path, {
-    ...opts, headers: { Authorization: 'Bearer ' + token, ...(opts.headers || {}) }
+    ...opts, signal: AbortSignal.timeout(8000),
+    headers: { Authorization: 'Bearer ' + token, ...(opts.headers || {}) }
   });
-  if (r.status === 401){ if (await renew()) return call(path, opts); return null; }
-  if (r.status === 403){ toast('Spotify refused that — transport controls need Premium.'); return null; }
-  if (r.status === 429){ return null; }
+  call.status = r.status;
+  if (r.status === 401){ expires = 0; return again && await renew() ? call(path, opts, false) : null; }
+  if (r.status === 429) restUntil = Date.now() + 1000 * Math.min(60, Number(r.headers.get('retry-after')) || 3);
   if (r.status === 204 || r.status === 202) return { empty:true };
   if (!r.ok) return null;
   if (opts.method) return { empty:true };         // a command; its reply is not always JSON
   const text = await r.text();
   return text ? JSON.parse(text) : { empty:true };
+}
+
+/** Commands go out one after another, so a quick second one cannot overtake the
+    first. [still] is asked just before sending, and can call it off. */
+let sending = Promise.resolve();
+function send(method, path, body, { still = () => true, quiet = false } = {}){
+  return sending = sending.then(async () => {
+    if (!still()) return null;
+    call.status = 0; actedAt = Date.now();
+    const ok = await call(path, { method,
+      ...(body ? { body: JSON.stringify(body), headers: { 'Content-Type':'application/json' } } : {}) }).catch(() => null);
+    actedAt = Date.now();
+    if (!ok && !quiet) toast(
+      call.status === 404 ? 'Open Spotify on one of your devices and play something first.'
+      : call.status === 403 ? 'Spotify refused that. Its controls need Premium.'
+      : call.status === 429 ? 'Spotify is asking for a short pause. Try again in a moment.'
+      : 'That did not reach Spotify. Try again.');
+    return ok;
+  });
 }
 
 /* ---------------- rendering ---------------- */
@@ -1018,14 +1056,17 @@ const mmss = ms => {
   return Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0');
 };
 
-function paint(item, isPlaying){
-  playing = !!isPlaying;
+function showPlaying(v){
+  playing = !!v;
   el.record.classList.toggle('playing', playing);
   $('app').classList.toggle('playing-light', playing);
   setArm(playing, duration ? progress / duration : 0);
   el.icoPlay.classList.toggle('hide', playing);
   el.icoPause.classList.toggle('hide', !playing);
+}
 
+function paint(item, isPlaying){
+  showPlaying(isPlaying);
   if (!item){
     nowId = null; duration = 0; progress = 0;
     loadLyrics(null);
@@ -1054,16 +1095,18 @@ function paint(item, isPlaying){
 
   const sleeve = el.art.parentElement;
   const img = item.album && item.album.images && item.album.images[0];
+  const id = item.id;
   if (img){
-    el.art.classList.remove('on');
+    if (el.art.src !== img.url) el.art.classList.remove('on');
     const pre = new Image();
     pre.onload = () => {
+      if (id !== nowId) return;                     // a slow cover for a song already gone
       el.art.src = img.url; el.art.alt = album;
       el.art.classList.add('on'); sleeve.classList.add('has-art');
       // the same cover, pressed onto the centre label
       el.labelArt.src = img.url;
       el.labelArt.classList.add('on'); el.label.classList.add('has-art');
-      coverColours(img.url).then(applyAmbient);
+      coverColours(img.url).then(c => { if (id === nowId) applyAmbient(c); });
     };
     pre.src = img.url;
   } else {
@@ -1390,6 +1433,10 @@ $('check').onclick = async () => {
 const lookForUpdate = () => { if (!updateFound) newerVersion().catch(() => {}); };
 setTimeout(lookForUpdate, 4000);
 setInterval(lookForUpdate, 30 * 60 * 1000);
+let lastLook = 0;             // and on coming back to the window, at most once a minute
+addEventListener('focus', () => {
+  if (Date.now() - lastLook > 60000){ lastLook = Date.now(); lookForUpdate(); }
+});
 
 /* ---------------- stars ----------------
    Built once. Each star gets its own rate and delay, so none of them blink
@@ -1434,30 +1481,51 @@ function buildStars(n = 90){
 const QUEUE_LENGTH = 20;         // as many as Spotify will say
 let queueSignature = '';
 
+let queueTurn = 0;
 let queueFor = null;
-function drawQueue(items){
-  const signature = items.map(t => t.id).join(',');
-  if (signature === queueSignature) return;     // leave the DOM alone if nothing moved
-  queueSignature = signature;
-  const place = queueFor === nowId ? el.queue.scrollTop : 0;     // a new song starts from the top
-  queueFor = nowId;
 
-  el.queue.innerHTML = '';
-  items.forEach((track, i) => {
-    const art = track.album && track.album.images && track.album.images.slice(-1)[0];
-    const item = document.createElement('button');
-    item.className = 'qitem';
-    item.onclick = () => pick(track, i);
-    item.style.animationDelay = (Math.min(i, 8) * 60) + 'ms';
-    item.title = `${track.name} — ${(track.artists || []).map(a => a.name).join(', ')}`;
-    item.innerHTML =
-      '<div class="qrecord"></div>' +
-      '<div class="qsleeve">' +
-        (art ? `<img alt="" src="${art.url}">` : '') +
-      '</div>' +
-      `<span class="qnum">${String(i + 1).padStart(2, '0')}</span>`;
-    el.queue.appendChild(item);
+function makeRecord(track){
+  const art = track.album && track.album.images && track.album.images.slice(-1)[0];
+  const item = document.createElement('button');
+  item.className = 'qitem fresh';
+  item.trackId = track.id;
+  item.title = `${track.name} — ${(track.artists || []).map(a => a.name).join(', ')}`;
+  item.innerHTML = '<div class="qrecord"></div><div class="qsleeve"></div>';
+  item.onclick = () => pick(track, [...el.queue.children].indexOf(item));
+  item.onanimationend = () => item.classList.remove('fresh');
+  item.ready = true;
+  if (art){
+    const img = new Image();
+    img.alt = ''; img.src = art.url;
+    item.ready = img.decode().catch(() => img.remove()).then(() => { item.ready = true; });
+    item.lastChild.append(img);
+  }
+  return item;
+}
+
+/** Records already on the strip are kept as they are. New ones wait until all their
+    covers have arrived, so they appear together and not one by one. */
+async function drawQueue(items){
+  const signature = items.map(t => t.id).join(',');
+  if (signature === queueSignature) return;     // leave the page alone if nothing moved
+  queueSignature = signature;
+  const turn = ++queueTurn;
+
+  const spare = [...el.queue.children];
+  const rows = items.map(track => {
+    const at = spare.findIndex(r => r.trackId === track.id);
+    return at < 0 ? makeRecord(track) : spare.splice(at, 1)[0];
   });
+  const waiting = rows.filter(r => r.ready !== true).map(r => r.ready);
+  if (waiting.length){
+    await Promise.race([Promise.all(waiting), new Promise(r => setTimeout(r, 4000))]);
+    if (turn !== queueTurn) return;             // a newer list took over
+  }
+  // A new song starts from the top, unless it was picked here and the list stays.
+  const place = queueFor === nowId || el.queue.firstChild === rows[0] ? el.queue.scrollTop : 0;
+  queueFor = nowId;
+  for (const old of [...el.queue.children]) if (!rows.includes(old)) old.remove();
+  rows.forEach((row, i) => { if (el.queue.children[i] !== row) el.queue.insertBefore(row, el.queue.children[i] || null); });
   el.queue.scrollTop = place;
   queueEnds();
 }
@@ -1474,43 +1542,41 @@ addEventListener('resize', queueEnds);
 let upcoming = [];
 let queueTimer = 0;
 
-/** The songs after the one playing now, whether or not the list has caught up with it. */
-function afterNow(list, id = nowId){
-  const at = list.findIndex(t => t.id === id);
-  return at < 0 ? list : list.slice(at + 1);
+/** The list as it will be once the song playing now has left it. Picking from a
+    shuffled playlist takes out only that song; otherwise the ones before it go too. */
+function afterNow(list){
+  const at = list.findIndex(t => t.id === nowId);
+  if (at < 0) return list;
+  return at && shuffled && context ? list.filter((_, i) => i !== at) : list.slice(at + 1);
 }
 
 /** A new song: move the list up at once, then fetch the real one. */
 function songChanged(){
-  upcoming = afterNow(upcoming);
+  if (!picked) upcoming = afterNow(upcoming);     // a pick has already seen to it
   drawQueue(upcoming.slice(0, QUEUE_LENGTH));
   pollQueue();
 }
 
-/** Spotify goes on answering with the previous song's queue for a few seconds
-    after a change, so this asks again until the answer is about this song. */
-async function pollQueue(tries = 5){
+/** Spotify goes on answering with the previous song's queue for a moment after a
+    change, so this asks again until the answer is about this song. */
+async function pollQueue(tries = 6){
   clearTimeout(queueTimer);
-  const about = nowId;
+  const about = nowId, asked = Date.now();
   const d = await call('/me/player/queue').catch(() => null);
   if (about !== nowId) return;                    // the song changed while asking; that asks again
   const again = () => {
     clearTimeout(queueTimer);
-    if (tries > 0 && nowId) queueTimer = setTimeout(() => pollQueue(tries - 1), 1500);
+    if (tries > 0 && nowId) queueTimer = setTimeout(() => pollQueue(tries - 1), 1200);
   };
-  if (!d) return again();                         // refused or busy: keep what is showing
+  if (!d || asked < actedAt) return again();      // busy, or out of date: keep what is showing
   if (d.empty || !Array.isArray(d.queue)){ upcoming = []; drawQueue([]); return; }
-  const list = d.queue.filter(t => t && t.id);
-  const current = !d.currently_playing || d.currently_playing.id === nowId;
-  if (!current){
-    again();
-    if (!list.some(t => t.id === nowId)) return;  // an old list that says nothing about now
-  }
-  upcoming = current ? list : afterNow(list);
+  if (d.currently_playing && d.currently_playing.id !== nowId) return again();
+  upcoming = d.queue.filter(t => t && t.id);
   drawQueue(upcoming.slice(0, QUEUE_LENGTH));
 }
 
 /* ---------------- volume ---------------- */
+let volumeUntil = 0;         // the level just set counts until Spotify has caught up
 let volume = null;          // null until the player tells us
 function showVolume(v){
   if (v === null || v === undefined) return;
@@ -1522,7 +1588,9 @@ async function nudgeVolume(step){
   if (volume === null) return;
   const target = Math.max(0, Math.min(100, volume + step));
   showVolume(target);                                   // move the bar at once
-  await call(`/me/player/volume?volume_percent=${target}`, { method:'PUT' });
+  volumeUntil = Date.now() + 9000;
+  const ok = await send('PUT', `/me/player/volume?volume_percent=${target}`);
+  volumeUntil = ok ? Date.now() + 3000 : 0;
 }
 $('volUp').onclick = () => nudgeVolume(10);
 $('volDown').onclick = () => nudgeVolume(-10);
@@ -1561,23 +1629,55 @@ function nudge(dir){
   surface.addEventListener('pointercancel', () => { x0 = null; });
 })();
 
-async function next(){ await call('/me/player/next', { method:'POST' }); setTimeout(poll, 450); }
-async function previous(){ await call('/me/player/previous', { method:'POST' }); setTimeout(poll, 450); }
+async function next(){
+  const mine = upcoming[0] ? expect(upcoming[0], upcoming.slice(1)) : (picked = null);
+  settle(mine, await send('POST', '/me/player/next'));
+}
+async function previous(){
+  picked = null;
+  await send('POST', '/me/player/previous');
+  pollSoon();
+}
 
 /* ---------------- moving about ---------------- */
-const REFUSED = 'Spotify did not do that. It needs Premium, and a song open on one of your devices.';
 let soughtUntil = 0;        // Spotify goes on reporting the old place for a moment
-let picked = null;          // the record just chosen, until Spotify agrees it is playing
+let playUntil = 0;          // and the old playing or paused
+let picked = null;          // the song just asked for, until Spotify agrees it is playing
+let context = null;         // the playlist or album being played from
+let shuffled = false;
+
+let soon = [];
+/** Spotify takes up to a second to report a change, so a single look is not enough. */
+function pollSoon(){
+  soon.forEach(clearTimeout);
+  soon = [400, 1000, 1800].map(ms => setTimeout(poll, ms));
+}
+
+/** Shows [track] as playing before Spotify says so. */
+function expect(track, rest){
+  picked = { id: track.id, until: Date.now() + 20000 };
+  progress = 0; lastTick = Date.now(); duration = track.duration_ms || 0;
+  soughtUntil = playUntil = 0;
+  upcoming = rest;
+  paint(track, true);
+  return picked;
+}
+function settle(mine, ok){
+  if (picked !== mine) return;                    // something else was asked for meanwhile
+  if (mine && ok) mine.until = Date.now() + 5000;
+  else picked = null;
+  pollSoon();
+}
 
 async function seekTo(ms){
   if (!duration) return;
   progress = Math.max(0, Math.min(duration - 1000, ms));
   lastTick = Date.now();
   setArm(playing, progress / duration);
-  soughtUntil = Date.now() + 2500;
-  const ok = await call('/me/player/seek?position_ms=' + Math.round(progress), { method:'PUT' }).catch(() => null);
-  if (!ok){ soughtUntil = 0; toast(REFUSED); }
-  setTimeout(poll, ok ? 2600 : 0);
+  soughtUntil = Date.now() + 9000;
+  const ok = await send('PUT', '/me/player/seek?position_ms=' + Math.round(progress));
+  soughtUntil = ok ? Date.now() + 1500 : 0;
+  pollSoon();
 }
 
 (function trackBar(){
@@ -1606,79 +1706,73 @@ async function seekTo(ms){
   setInterval(() => bar.setAttribute('aria-valuenow', duration ? Math.round(progress / duration * 100) : 0), 1000);
 })();
 
-/** Plays a record from the side. Spotify has no command for that, so this skips
-    forward to it, which also leaves the rest of the queue in its order. */
-async function pick(track, i){
-  if (picked) return;
-  const was = nowId;
-  const mine = picked = { id: track.id, until: Date.now() + 15000 };
-  const asked = call('/me/player/queue').catch(() => null);
-  progress = 0; lastTick = Date.now(); duration = track.duration_ms || 0; soughtUntil = 0;
-  paint(track, true);
-
-  // Counted from what is really playing: the row on screen can be a song behind.
-  let steps = i + 1;
-  const d = await asked;
-  if (d && Array.isArray(d.queue)){
-    let list = d.queue.filter(t => t && t.id);
-    const current = d.currently_playing && d.currently_playing.id;
-    if (current === track.id && was !== track.id) steps = 0;
-    else {
-      if (current !== was) list = afterNow(list, was);
-      steps = (list[i] && list[i].id === track.id ? i : list.findIndex(t => t.id === track.id)) + 1;
-      if (!steps){ picked = null; toast('That record is no longer in the queue.'); return poll(); }
-    }
-  }
-  for (let n = 0; n < steps; n++){
-    if (n) await new Promise(r => setTimeout(r, 250));
-    if (!await call('/me/player/next', { method:'POST' }).catch(() => null)){
-      picked = null; toast(REFUSED); return poll();
-    }
-  }
-  mine.until = Date.now() + 5000;
-  setTimeout(poll, 500);
+/** Plays a record from the side by asking for that very song. Pressing "next" until
+    it comes round takes a second for each song on the way, and plays a bit of each. */
+async function pick(track, row){
+  const rest = shuffled && context ? upcoming.filter((_, i) => i !== row) : upcoming.slice(row + 1);
+  const mine = expect(track, rest);
+  const still = () => picked === mine;            // picking another calls this one off
+  let ok = null;
+  if (context) ok = await send('PUT', '/me/player/play',
+    { context_uri: context, offset: { uri: track.uri }, position_ms: 0 }, { still, quiet: true });
+  if (!still()) return;
+  const status = call.status;
+  if (!ok && row === 0) ok = await send('POST', '/me/player/next', null, { still });
+  // Not something that can be started part way through: play the list as it is shown.
+  else if (!ok && (!context || status === 400 || status === 403)) ok = await send('PUT', '/me/player/play',
+    { uris: [track, ...rest].map(t => t.uri), position_ms: 0 }, { still });
+  else if (!ok) toast(status === 404 ? 'Open Spotify on one of your devices and play something first.'
+    : 'That did not reach Spotify. Try again.');
+  settle(mine, ok);
 }
 
 let endTimer = 0;
+let pollNo = 0, pollSeen = 0;
 async function poll(){
+  const no = ++pollNo;
   const asked = Date.now(), before = nowId;
-  const d = await call('/me/player');
+  const d = await call('/me/player').catch(() => null);
+  // No answer says nothing about the music, and an answer from before the last
+  // command, or from before one already shown, is out of date.
+  if (!d || asked < actedAt || no < pollSeen) return;
+  pollSeen = no;
   if (picked){
-    // Still on the way there: the songs being skipped are not worth showing.
-    if (Date.now() < picked.until && (!d || !d.item || d.item.id !== picked.id)) return;
+    if (Date.now() < picked.until && (!d.item || d.item.id !== picked.id)) return;
     picked = null;
   }
-  if (!d || d.empty){ paint(null, false); return; }
-  paint(d.item, d.is_playing);
+  if (d.empty){ paint(null, false); return; }
+  context = d.context ? d.context.uri : null;
+  shuffled = !!d.shuffle_state;
+  const on = Date.now() < playUntil ? playing : d.is_playing;
+  if (d.item && d.item.id !== nowId){ progress = d.progress_ms || 0; lastTick = Date.now(); }
   if (d.item) duration = d.item.duration_ms;
+  paint(d.item, on);
   // The answer was already half a round trip old when it arrived. Small
   // disagreements are eased out rather than jumped, or the lyrics would twitch.
-  const fresh = (d.progress_ms || 0) + (d.is_playing ? Math.min(400, (Date.now() - asked) / 2) : 0);
+  const fresh = (d.progress_ms || 0) + (on ? Math.min(400, (Date.now() - asked) / 2) : 0);
   const here = progress + (playing ? Date.now() - lastTick : 0);
   progress = before === nowId && Date.now() < soughtUntil ? here
     : before === nowId && playing && Math.abs(fresh - here) < 400
     ? here + (fresh - here) * 0.25 : fresh;
   lastTick = Date.now();
-  setArm(d.is_playing, duration ? progress / duration : 0);
+  setArm(on, duration ? progress / duration : 0);
   // Look again just as the song runs out, so the next one appears straight away.
   clearTimeout(endTimer);
   const left = duration - progress;
-  if (d.is_playing && d.item && left < 3000) endTimer = setTimeout(poll, Math.max(0, left) + 400);
-  if (d.device && typeof d.device.volume_percent === 'number') showVolume(d.device.volume_percent);
+  if (on && d.item && left < 3000) endTimer = setTimeout(poll, Math.max(0, left) + 400);
+  if (Date.now() > volumeUntil && d.device && typeof d.device.volume_percent === 'number') showVolume(d.device.volume_percent);
 }
 
 /* ---------------- transport ---------------- */
 $('toggle').onclick = async () => {
-  const wasPlaying = playing;
-  // Move the record straight away; the next poll confirms it.
-  playing = !wasPlaying;
-  el.record.classList.toggle('playing', playing);
-  $('app').classList.toggle('playing-light', playing);
-  setArm(playing, duration ? progress / duration : 0);
-  el.icoPlay.classList.toggle('hide', playing);
-  el.icoPause.classList.toggle('hide', !playing);
-  await call(wasPlaying ? '/me/player/pause' : '/me/player/play', { method:'PUT' });
-  setTimeout(poll, 350);
+  // Move the record straight away; Spotify confirms it in a moment.
+  if (playing && duration) progress = Math.min(duration, progress + Date.now() - lastTick);
+  lastTick = Date.now();
+  showPlaying(!playing);
+  playUntil = Date.now() + 9000;
+  const ok = await send('PUT', playing ? '/me/player/play' : '/me/player/pause');
+  playUntil = ok ? Date.now() + 1500 : 0;
+  pollSoon();
 };
 $('next').onclick = () => next();
 $('prev').onclick = () => previous();
@@ -1749,7 +1843,7 @@ async function boot(){
   }
 
   if (!clientId || (!token && !refresh)){ show('setup'); return; }
-  if (Date.now() > expires && !(await renew())){ show('setup'); return; }
+  if (Date.now() > expires && !(await renew()) && !refresh){ show('setup'); return; }
 
   show('app');
   buildStars();
