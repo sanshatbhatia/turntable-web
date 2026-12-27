@@ -559,7 +559,7 @@ button{font:inherit;color:inherit;background:none;border:0;cursor:pointer}
   display:flex;align-items:flex-end;gap:16px;
   padding-top:10px;
 }
-.meta{flex:1;min-width:0}
+.meta,.clock{flex:1 1 0;min-width:0}      /* equal sides, so the buttons sit in the middle of the screen */
 .track{
   font-size:clamp(14px,2.4vh,21px);font-weight:600;letter-spacing:-.012em;
   white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
@@ -586,7 +586,7 @@ button{font:inherit;color:inherit;background:none;border:0;cursor:pointer}
   font-variant-numeric:tabular-nums;
   font-family:var(--font-narrow);font-size:clamp(10px,1.5vh,13px);
   letter-spacing:.08em;color:var(--ink-soft);
-  min-width:5.8em;text-align:right;
+  text-align:right;white-space:nowrap;
 }
 .progress{
   flex:0 0 auto;height:2px;background:var(--hairline);
