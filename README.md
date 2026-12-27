@@ -14,7 +14,8 @@ Premium; that is Spotify's rule, not this page's.
 
 Synced lyrics come from [LRCLIB](https://lrclib.net), which is sent the song's
 title, artist, album and length. They are drawn as a constellation, as branches
-or as a wall of type; click the words to switch, and use − and + to nudge the
+or as a wall of type (the constellations are real ones, taking turns with invented
+ones); click the words to switch, and use − and + to nudge the
 timing. The lines icon at the top right turns them off, and then nothing is sent.
 
 ## Beat lighting
@@ -43,6 +44,9 @@ give it a window and an icon of its own.
 
 Click or drag the track bar to play from that point. Click a record at the side to
 play it; the strip scrolls to show more of the queue.
+
+**Space** plays and pauses, **Page Up** plays the next song and **Page Down** the
+previous one.
 
 When a newer version is published, **Update ready** appears at the top of the
 screen. Click it to load the new version. Settings also has **Check for updates**.

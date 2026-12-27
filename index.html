@@ -1802,6 +1802,16 @@ $('toggle').onclick = async () => {
 };
 $('next').onclick = () => next();
 $('prev').onclick = () => previous();
+// Space plays and pauses, whichever button was clicked last; Page Up and Page Down change the song.
+const KEYS = { ' ': () => $('toggle').click(), PageUp: () => next(), PageDown: () => previous() };
+const ours = e => !$('app').hidden && !e.ctrlKey && !e.altKey && !e.metaKey && e.target.tagName !== 'INPUT' && KEYS[e.key];
+addEventListener('keydown', e => {
+  const act = ours(e);
+  if (!act) return;
+  e.preventDefault();
+  if (!e.repeat) act();                       // holding a key down counts once
+});
+addEventListener('keyup', e => { if (e.key === ' ' && ours(e)) e.preventDefault(); });
 
 /* ---------------- shell ---------------- */
 function show(which){
